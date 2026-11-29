@@ -318,6 +318,35 @@ public class RemoteServer {
         return OAUTH_REDIRECT_CUSTOM;
     }
 
+    /** v1.0.44: privacy policy page for the OAuth consent screen —
+     * Google requires a privacy policy URL to publish the app to
+     * Production, and the URL points here (served by the box itself
+     * over the Pinggy tunnel). Small, self-contained, no external
+     * resources, no tracking of any kind. */
+    private static final String PRIVACY_HTML =
+            "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
+            + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            + "<title>Chính sách bảo mật — Karaoke YouTube</title>"
+            + "<style>body{background:#0b0b10;color:#f2f2f7;font-family:system-ui,sans-serif;"
+            + "max-width:640px;margin:0 auto;padding:32px 16px;line-height:1.6}"
+            + "h1{font-size:22px}h2{font-size:17px;margin-top:28px}a{color:#7dd3fc}</style>"
+            + "</head><body><h1>Chính sách bảo mật — Karaoke YouTube</h1>"
+            + "<p>Ứng dụng này là điều khiển từ xa / trình phát nhạc karaoke cá nhân, "
+            + "chạy trên TV box của chính bạn. Ứng dụng chỉ phục vụ bạn và gia đình bạn.</p>"
+            + "<h2>Đăng nhập YouTube</h2>"
+            + "<p>Khi bạn đăng nhập YouTube bằng tài khoản Google của mình, mã truy cập "
+            + "(access token) và mã làm mới (refresh token) được lưu mã hoá chỉ trên "
+            + "chính TV box của bạn và không gửi cho bất kỳ ai khác. Thông tin Client ID / "
+            + "Client Secret của Google Cloud cũng chỉ lưu trên TV box của bạn.</p>"
+            + "<h2>Ứng dụng giao tiếp với ai</h2>"
+            + "<p>Ứng dụng chỉ liên hệ với YouTube và Google để phát video và đăng nhập. "
+            + "Không có quảng cáo, không có phân tích hành vi, không thu thập, không bán "
+            + "và không chia sẻ dữ liệu của bạn với bất kỳ bên thứ ba nào.</p>"
+            + "<h2>Liên hệ</h2>"
+            + "<p>Mọi thắc mắc xin liên hệ: <a href=\"mailto:tracthong009@gmail.com\">"
+            + "tracthong009@gmail.com</a>.</p>"
+            + "</body></html>";
+
     /** v1.0.43: minimal HTML escaping for the callback pages. */
     private static String escHtml(String s) {
         if (s == null) return "";
@@ -413,6 +442,7 @@ public class RemoteServer {
             case "/": sendHtml(out, PAGE); return; // v1.0.18: root serves the panel, not the bare stage (white page on phones)
             case "/stage": sendHtml(out, STAGE_HTML); return;
             case "/panel": sendHtml(out, PAGE); return;
+            case "/privacy-policy": sendHtml(out, PRIVACY_HTML); return; // v1.0.44: OAuth consent screen privacy policy URL
             case "/api/state": sendJson(out, stateJson()); return;
             case "/api/auth/url": {
                 // v1.0.43: start the OAuth flow — returns the Google auth
