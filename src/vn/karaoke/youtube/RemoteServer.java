@@ -1627,6 +1627,15 @@ public class RemoteServer {
      * 2500 ms, updFoot() every 15 s, InnerTube continuation paging
      * for search + channel videos (no cap, infinite scroll), queue drag-reorder + swipe-right
      * delete + swipe-left add-to-playlist (queue tab only, untouched),
+     * v1.0.56: user hated v1.0.55 cards on his phone (18:02, search
+     * 'Mr beast'): result cards still 'to đùng', the 2 round buttons
+     * on the right eat title space and cut titles mid-word. Flat
+     * icon buttons ONLY on result rows (red ▶ + grey queue icon,
+     * ~22px glyphs, 36x44 tap area, NO circle bg/border), button
+     * cluster flush to the right edge (4px), 6px between icons;
+     * cards tighter (6px vertical padding, ~92px tall), list side
+     * margins 8px. Queue rows / playlist tracks keep their round
+     * buttons; now-playing controls stay round (48px/pause 56px).
      * search rows swipe-right add-to-queue, playlist bottom sheet,
      * paste row, all /api/* call sites via post(). */
 private static final String PAGE =
@@ -1662,20 +1671,20 @@ private static final String PAGE =
         " #34343f;border-top-color:#ff3b57;border-radius:50%;margin:12px auto;animation:spn .7s linear infinite}@keyframes" +
         " spn{to{transform:rotate(360deg)}}.qbar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 0}.qbar .qt{font-size:14px;font-weight:700}.qbar" +
         " button{border:1px solid #ff3b57;background:transparent;color:#ff8fa3;border-radius:10px;padding:7px" +
-        " 12px;font-size:13px;cursor:pointer}.row{display:flex;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid #26262e}.row" +
+        " 12px;font-size:13px;cursor:pointer}.row{display:flex;gap:12px;align-items:center;padding:6px 4px 6px 8px;border-bottom:1px solid #26262e}.row" +
         " img{width:108px;height:80px;object-fit:cover;border-radius:6px;background:#26262f;flex:none}.row .inf{flex:1;min-width:0}.row" +
         " .t{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden}.row" +
         " .a{font-size:12px;color:#a8a8b8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row button{border:1px solid" +
         " #34343f;background:#1e1e28;color:#fff;border-radius:50%;width:44px;height:44px;padding:0;font-size:14px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:c" +
-        "enter;flex:none;cursor:pointer}.row button.txt{width:auto;min-width:44px;height:44px;border-radius:22px;padding:0 14px}.row button.go{background:#ff3b57;border-color:#ff3b57;font-weight:700}.row button svg{width:19px;height:19px;display:block}.row.now{outline:2px" +
+        "enter;flex:none;cursor:pointer}.row button.txt{width:auto;min-width:44px;height:44px;border-radius:22px;padding:0 14px}.row button.go{background:#ff3b57;border-color:#ff3b57;font-weight:700}.row button svg{width:19px;height:19px;display:block}.row .acts{display:inline-flex;gap:6px;align-items:center;flex:none}.row button.flat{border:0;background:transparent;box-shadow:none;width:36px;height:44px;padding:0;border-radius:8px}.row button.flat.go{background:transparent;border-color:transparent;color:#ff3b57}.row button.flat.enq{color:#a8a8b8}.row button.flat svg{width:22px;height:22px;display:block}.row.now{outline:2px" +
         " solid #ff3b57;outline-offset:-2px;border-radius:10px}.row{touch-action:pan-y}.drag{cursor:grab;touch-action:none;color:#666672;font-size:15px;line-height:1;padding:0 0 0" +
         " 1px;user-select:none;-webkit-user-select:none}.drag svg{width:15px;height:15px;display:block}.row.dragging{opacity:.94;box-shadow:0 10px 24px" +
         " rgba(0,0,0,.55);z-index:3;position:relative}.swrap{position:relative;overflow:hidden;border-bottom:1px solid #26262e}.swrap" +
         " .row{border-bottom:none;background:#0b0b10;position:relative;z-index:1}.swlab{position:absolute;top:0;bottom:0;left:0;right:0;display:flex;align-items:center;gap:7px;font-size:13." +
-        "5px;font-weight:700;opacity:0;pointer-events:none;padding:0 16px}.swlab" +
+        "5px;font-weight:700;opacity:0;pointer-events:none;padding:0 8px}.swlab" +
         " svg{width:18px;height:18px;flex:none}.swl{justify-content:flex-start;color:#ff8fa3;background:rgba(255,59,87,.16)}.swr{justify-content:flex-end;color:#b3adff;background:rgba(120,1" +
         "10,255,.16)}.swrap.now{outline:2px solid #ff3b57;outline-offset:-2px;border-radius:10px}.swrap.dragging{opacity:.94;box-shadow:0 10px 24px" +
-        " rgba(0,0,0,.55);z-index:3}.empty{color:#8a8a99;font-size:13.5px;padding:6px 16px}.more{display:block;width:calc(100% - 32px);margin:10px 16px" +
+        " rgba(0,0,0,.55);z-index:3}.empty{color:#8a8a99;font-size:13.5px;padding:6px 8px}.more{display:block;width:calc(100% - 16px);margin:10px 8px" +
         " 0;padding:12px;border-radius:12px;border:1px solid" +
         " #34343f;background:#1e1e28;color:#fff;font-size:14px;cursor:pointer}.sysrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;padding:6px 16px}.sysrow" +
         " .lbl{font-size:13.5px;color:#b9b9c7;margin-right:2px}.sysrow button{border:1px solid #34343f;background:#1e1e28;color:#fff;border-radius:10px;padding:8px" +
@@ -1687,8 +1696,8 @@ private static final String PAGE =
         " 10px;font-size:16px}.plrow{display:block;width:100%;text-align:left;background:#26262f;color:#fff;border:1px solid #383844;border-radius:10px;padding:11px" +
         " 12px;font-size:15px;margin:0 0 8px;cursor:pointer;font-family:inherit}.plbar{display:flex;align-items:center;gap:10px;margin-top:10px;padding:0 16px}.plbar button{border:1px" +
         " solid #34343f;background:#1e1e28;color:#fff;border-radius:10px;padding:8px 12px;font-size:13.5px;flex:none;cursor:pointer}.plbar" +
-        " span{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#plists{padding:0 16px}#plTracks{padding:0" +
-        " 16px}#toast{position:fixed;left:50%;transform:translate(-50%,8px);bottom:calc(44px + 22px + env(safe-area-inset-bottom));background:#26262f;border:1px solid" +
+        " span{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#plists{padding:0 16px}#plTracks{padding:0 8px}" +
+        "}#toast{position:fixed;left:50%;transform:translate(-50%,8px);bottom:calc(44px + 22px + env(safe-area-inset-bottom));background:#26262f;border:1px solid" +
         " #3a3a48;color:#fff;padding:9px 14px;border-radius:999px;font-size:14px;z-index:70;display:block;opacity:0;visibility:hidden;max-width:88vw;white-space:nowrap;overflow:hidden;text-" +
         "overflow:ellipsis;transition:opacity .18s ease,transform .18s ease,visibility" +
         " .18s;pointer-events:none}#toast.show{opacity:1;visibility:visible;transform:translate(-50%,0)}nav{position:fixed;left:0;right:0;bottom:0;height:44px;background:#0b0b10;border-top:" +
@@ -1704,7 +1713,7 @@ private static final String PAGE =
         " button.on{animation:navPop .18s ease}@keyframes" +
         " navPop{0%{transform:scale(.85)}100%{transform:scale(1)}}button,.row,.plrow{position:relative;overflow:hidden}.rip{position:absolute;border-radius:50%;background:rgba(255,255,255,." +
         "22);transform:scale(0);animation:ripA .45s ease-out forwards;pointer-events:none;z-index:5}@keyframes ripA{to{transform:scale(1);opacity:0}}.tabIn{animation:tabIn .18s" +
-        " ease}@keyframes tabIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}.skel{height:100px;margin:0 16px" +
+        " ease}@keyframes tabIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}.skel{height:92px;margin:0 8px" +
         " 8px;border-radius:10px;background:linear-gradient(90deg,#17171f 25%,#23232e 50%,#17171f 75%);background-size:200% 100%;animation:shim 1.1s linear infinite}@keyframes" +
         " shim{to{background-position:-200% 0}}/* v1.0.55: marquee tieu de 1 dong — chi chay khi chu tran (JS gan .mq-on), chay tren span ben trong (khong dung transform cua hang — transform do JS vuot quan ly); tam dung khi dang vuot (mq-pause) hoac keo (dragging). */.mq{display:inline-block;white-space:nowrap;will-change:transform}.mq-on .mq{animation:mqA var(--mq-dur,12s) linear infinite}@keyframes mqA{0%{transform:translateX(0)}15%{transform:translateX(0)}85%{transform:translateX(-50%)}100%{transform:translateX(-50%)}}.mq-pause .mq,.dragging .mq{animation-play-state:paused}@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}.mq-on .mq{animation:none!important}}</style></head><body><div" +
         " class=\"wrap\"><header><div class=\"title\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"" +
@@ -1782,8 +1791,8 @@ private static final String PAGE =
         " d.innerHTML}function post(path,data){var b=new URLSearchParams(data||{});return fetch(path,{method:'POST',body:b}).then(function(r){return r.json()})}function" +
         " itemRow(it,actions,opts){var d=document.createElement('div');d.className='row';d.innerHTML=(opts&&opts.drag?'<div class=\"drag\">'+IC_DRAG+'</div>':'')+'<img" +
         " src=\"'+esc(it.thumb)+'\"><div class=\"inf\"><div class=\"t\"><span class=\"mq\">'+esc(it.title)+'</span></div><div class=\"a\">'+esc(it.artist)+(it.duration?' ·" +
-        " '+fmt(it.duration):'')+'</div></div>';var _mq=d.querySelector('.mq');if(_mq)_mq._orig=it.title;actions.forEach(function(a){var btn=document.createElement('button');if(a.icon)btn.innerHTML=a.icon;else" +
-        " btn.textContent=a.label;if(a.label)btn.title=a.label;if(a.cls)btn.className=a.cls;btn.onclick=function(){a.fn()};d.appendChild(btn)});if(opts&&(opts.swipeDel||opts.swipePl||opts.s" +
+        " '+fmt(it.duration):'')+'</div></div>';var _mq=d.querySelector('.mq');if(_mq)_mq._orig=it.title;var acts=document.createElement('span');acts.className='acts';actions.forEach(function(a){var btn=document.createElement('button');if(a.icon)btn.innerHTML=a.icon;else" +
+        " btn.textContent=a.label;if(a.label)btn.title=a.label;if(a.cls)btn.className=a.cls;btn.onclick=function(){a.fn()};acts.appendChild(btn)});d.appendChild(acts);if(opts&&(opts.swipeDel||opts.swipePl||opts.s" +
         "wipeEnq)){var w=document.createElement('div');w.className='swrap';var l1=document.createElement('div');l1.className='swlab" +
         " swl';l1.innerHTML=IC_TRASH+'<span>Xoá</span>';if(opts.swipeEnq&&!opts.swipeDel)l1.innerHTML=IC_ENQ+'<span>Thêm vào hàng chờ</span>';var" +
         " l2=document.createElement('div');l2.className='swlab swr';l2.innerHTML=IC_PL+'<span>Thêm" +
@@ -1817,8 +1826,8 @@ private static final String PAGE =
         " lockSettings();}var pid={search:'tabSearch',queue:'tabQueue',pl:'tabPl',settings:'tabSettings'}[w];var p=pid?$(pid):null;if(p){p.classList.remove('tabIn');void" +
         " p.offsetWidth;p.classList.add('tabIn')}}$('tabBtnSearch').onclick=function(){showTab('search')};$('tabBtnQueue').onclick=function(){showTab('queue')};$('tabBtnPl').onclick=functio" +
         "n(){showTab('pl')};$('tabBtnSettings').onclick=function(){showTab('settings')};function resultRow(it){return" +
-        " itemRow(it,[{icon:IC_PLAY,label:'Phát',cls:'go',fn:function(){post('/api/playnow',it).then(refresh)}},{icon:IC_ENQ,label:'+" +
-        " Chờ',fn:function(){post('/api/enqueue',it).then(refresh)}}],{swipePl:1,swipeEnq:1})}function channelRow(it){var sub=[it.subs||'',it.videoCount||''].filter(function(x){return" +
+        " itemRow(it,[{icon:IC_PLAY,label:'Phát',cls:'go flat',fn:function(){post('/api/playnow',it).then(refresh)}},{icon:IC_ENQ,label:'+" +
+        " Chờ',cls:'flat enq',fn:function(){post('/api/enqueue',it).then(refresh)}}],{swipePl:1,swipeEnq:1})}function channelRow(it){var sub=[it.subs||'',it.videoCount||''].filter(function(x){return" +
         " x}).join(' · ');var d=document.createElement('div');d.className='row chrow';d.innerHTML='<img src=\"'+esc(it.thumb)+'\"><div class=\"inf\"><div" +
         " class=\"t\"><span class=\"mq\">'+esc(it.title)+'</span></div><div class=\"a\">'+esc(sub)+'</div></div>';var _mq=d.querySelector('.mq');if(_mq)_mq._orig=it.title;var b=document.createElement('button');b.className='go txt';b.textContent='Xem" +
         " kênh';b.onclick=function(){openChannel(it)};d.appendChild(b);d.onclick=function(e){if(e.target.closest('button'))return;openChannel(it)};return d}function" +
