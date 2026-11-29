@@ -186,19 +186,28 @@ public class YoutubeApi {
                 o.put("durationMs", durationMs);
                 o.put("duration", durationMs / 1000);
                 o.put("durationText", durationText == null ? "" : durationText);
+                o.put("kind", "video"); // v1.0.53: mixed search results
                 return o;
             } catch (Exception e) { return new JSONObject(); }
         }
     }
 
-    /** v1.0.36: a subscribed channel (panel "Kênh đăng ký"). */
+    /** v1.0.36: a subscribed channel (panel "Kênh đăng ký").
+     * v1.0.53: subs/videoCount/handle come from search channel
+     * renderers — raw InnerTube text, never invented ("" when the
+     * response does not carry it). */
     public static class Channel {
         public String id, title, thumb;
+        public String subs = "", videoCount = "", handle = "";
         public JSONObject toJson() {
             try {
                 JSONObject o = new JSONObject();
                 o.put("id", id); o.put("title", title == null ? "" : title);
                 o.put("thumb", thumb == null ? "" : thumb);
+                o.put("kind", "channel"); // v1.0.53: mixed search results
+                o.put("subs", subs == null ? "" : subs);
+                o.put("videoCount", videoCount == null ? "" : videoCount);
+                o.put("handle", handle == null ? "" : handle);
                 return o;
             } catch (Exception e) { return new JSONObject(); }
         }
@@ -841,56 +850,560 @@ public class YoutubeApi {
         return arr.optJSONObject(arr.length() - 1).optString("url");
     }
 
-    /** Search videos. Returns list of Video. Falls back to Invidious on InnerTube failure. */
-    public List<Video> search(String query) throws Exception {
-        List<Video> out = new ArrayList<>();
+    /** v1.0.53: one page of search results (mixed video + channel)
+     * with the InnerTube continuation token for the next page
+     * ("" = no more pages). Tokens are self-contained: a page request
+     * needs only the token, never the query/type again. */
+    public static class SearchPage {
+        public List<JSONObject> items = new ArrayList<>();
+        public String continuation = "";
+    }
+
+    /** v1.0.53: one page of a channel's videos (+ the channel header). */
+    public static class ChannelPage {
+        public Channel channel;
+        public List<Video> videos = new ArrayList<>();
+        public String continuation = "";
+    }
+
+    /** v1.0.53: InnerTube search-type filter params (verified live
+     * 2026-11-29 from the VM: channel filter returns 20
+     * compactChannelModel elements, video filter 19 compactVideo
+     * renderers). Sent verbatim in the JSON body, %3D form included. */
+    private static final String SEARCH_PARAMS_VIDEO = "EgIQAQ%3D%3D";
+    private static final String SEARCH_PARAMS_CHANNEL = "EgIQAg%3D%3D";
+
+    /** v1.0.53: the sectionListRenderer of a search response — live
+     * InnerTube (ANDROID, 2026-11-29) nests it DIRECTLY under
+     * contents; the shape this parser was written against
+     * (twoColumnSearchResultsRenderer.primaryContents) is kept as
+     * a fallback. Either shape yields the same sections. */
+    private static JSONObject sectionListRenderer(JSONObject r) {
+        if (r == null) return null;
+        JSONObject contents = r.optJSONObject("contents");
+        if (contents == null) return null;
+        JSONObject sl = contents.optJSONObject("sectionListRenderer");
+        if (sl != null) return sl;
+        JSONObject tc = contents.optJSONObject("twoColumnSearchResultsRenderer");
+        if (tc == null) return null;
+        JSONObject pc = tc.optJSONObject("primaryContents");
+        if (pc == null) return null;
+        return pc.optJSONObject("sectionListRenderer");
+    }
+
+    /** v1.0.53: the next-page token of a sectionListRenderer /
+     * sectionListContinuation / appendContinuationItemsAction —
+     * continuations[0].nextContinuationData.continuation, else a
+     * trailing continuationItemRenderer's token. "" = no more. */
+    private static String nextContinuation(JSONObject o) {
+        if (o == null) return "";
+        JSONArray cs = o.optJSONArray("continuations");
+        if (cs != null) for (int i = 0; i < cs.length(); i++) {
+            JSONObject nc = cs.optJSONObject(i).optJSONObject("nextContinuationData");
+            if (nc != null) {
+                String t = nc.optString("continuation");
+                if (t != null && !t.isEmpty()) return t;
+            }
+        }
+        JSONArray found = new JSONArray();
+        collectRenderers(o, "continuationItemRenderer", found);
+        for (int i = 0; i < found.length(); i++) {
+            JSONObject ci = found.optJSONObject(i);
+            if (ci == null) continue;
+            JSONObject ep = ci.optJSONObject("continuationEndpoint");
+            if (ep == null) continue;
+            String t = ep.optJSONObject("continuationCommand").optString("token");
+            if (t != null && !t.isEmpty()) return t;
+        }
+        return "";
+    }
+
+    /** v1.0.53: last thumbnail "sources" URL (avatar / lockup
+     * images use "sources", not "thumbnails"). */
+    private static String bestSource(JSONObject img) {
+        if (img == null) return null;
+        JSONArray arr = img.optJSONArray("sources");
+        if (arr == null || arr.length() == 0) return null;
+        return arr.optJSONObject(arr.length() - 1).optString("url");
+    }
+
+    /** v1.0.53: channel from a classic channelRenderer /
+     * compactChannelRenderer. subs/videoCount are raw InnerTube
+     * text ("" when absent — never invented). */
+    private static Channel channelFromRenderer(JSONObject cr) {
+        if (cr == null) return null;
+        Channel ch = new Channel();
+        ch.id = cr.optString("channelId");
+        if (ch.id == null || ch.id.isEmpty()) return null;
+        ch.title = runsText(cr.optJSONObject("title"));
+        ch.thumb = bestThumb(cr.optJSONObject("thumbnail"));
+        ch.subs = runsText(cr.optJSONObject("subscriberCountText"));
+        ch.videoCount = runsText(cr.optJSONObject("videoCountText"));
+        return ch;
+    }
+
+    /** v1.0.53: channel from the new element format — live shape
+     * (2026-11-29): elementRenderer.newElement.type.componentType
+     * .model.compactChannelModel.compactChannelData { attributedTitle
+     * .content, onTap.innertubeCommand.browseEndpoint.browseId,
+     * subscriberCount ("962 N người đăng ký"), videoCount,
+     * handle, avatar.image.sources[] }. */
+    private static Channel channelFromElement(JSONObject el) {
+        if (el == null) return null;
+        JSONObject m = el.optJSONObject("newElement");
+        if (m != null) m = m.optJSONObject("type");
+        if (m != null) m = m.optJSONObject("componentType");
+        if (m != null) m = m.optJSONObject("model");
+        if (m != null) m = m.optJSONObject("compactChannelModel");
+        if (m == null) return null;
+        JSONObject d = m.optJSONObject("compactChannelData");
+        if (d == null) return null;
+        Channel ch = new Channel();
+        JSONObject onTap = d.optJSONObject("onTap");
+        if (onTap != null) {
+            JSONObject cmd = onTap.optJSONObject("innertubeCommand");
+            if (cmd != null) ch.id = cmd.optJSONObject("browseEndpoint").optString("browseId");
+        }
+        if (ch.id == null || ch.id.isEmpty()) return null;
+        ch.title = d.optJSONObject("attributedTitle").optString("content");
+        if (ch.title == null || ch.title.isEmpty()) ch.title = d.optString("handle");
+        ch.subs = d.optString("subscriberCount");
+        ch.videoCount = d.optString("videoCount");
+        ch.handle = d.optString("handle");
+        JSONObject av = d.optJSONObject("avatar");
+        if (av != null) ch.thumb = bestSource(av.optJSONObject("image"));
+        return ch;
+    }
+
+    /** v1.0.53: one search item (video or channel) -> its JSON.
+     * videoRenderer and compactVideoRenderer share the same fields
+     * (live ANDROID search returns compactVideoRenderer). Unknown
+     * item kinds (radio shelves, chips, ads) are skipped. */
+    private static void parseSearchItems(JSONArray items, List<JSONObject> out) {
+        if (items == null || out == null) return;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            JSONObject vr = it.optJSONObject("videoRenderer");
+            if (vr == null) vr = it.optJSONObject("compactVideoRenderer");
+            if (vr != null) {
+                Video v = videoFromRenderer(vr);
+                if (v != null) out.add(v.toJson());
+                continue;
+            }
+            JSONObject cr = it.optJSONObject("channelRenderer");
+            if (cr == null) cr = it.optJSONObject("compactChannelRenderer");
+            if (cr != null) {
+                Channel ch = channelFromRenderer(cr);
+                if (ch != null) out.add(ch.toJson());
+                continue;
+            }
+            JSONObject el = it.optJSONObject("elementRenderer");
+            if (el != null) {
+                Channel ch = channelFromElement(el);
+                if (ch != null) out.add(ch.toJson());
+            }
+        }
+    }
+
+    /** v1.0.53: parse the sections of a first-page search response
+     * in order — itemSectionRenderer AND shelfRenderer (vertical /
+     * horizontal lists) both carry result items. */
+    private void parseSearchFirstPage(JSONObject r, SearchPage page) {
+        JSONObject sl = sectionListRenderer(r);
+        if (sl == null) return;
+        JSONArray sections = sl.optJSONArray("contents");
+        if (sections != null) for (int i = 0; i < sections.length(); i++) {
+            JSONObject sec = sections.optJSONObject(i);
+            if (sec == null) continue;
+            JSONObject isr = sec.optJSONObject("itemSectionRenderer");
+            if (isr != null) { parseSearchItems(isr.optJSONArray("contents"), page.items); continue; }
+            JSONObject shelf = sec.optJSONObject("shelfRenderer");
+            if (shelf != null) {
+                JSONObject content = shelf.optJSONObject("content");
+                if (content == null) continue;
+                JSONObject vl = content.optJSONObject("verticalListRenderer");
+                if (vl != null) { parseSearchItems(vl.optJSONArray("items"), page.items); continue; }
+                JSONObject hl = content.optJSONObject("horizontalListRenderer");
+                if (hl != null) parseSearchItems(hl.optJSONArray("items"), page.items);
+            }
+        }
+        page.continuation = nextContinuation(sl);
+    }
+
+    /** v1.0.53: parse a search continuation response — live shape:
+     * continuationContents.sectionListContinuation (same sections
+     * as page 1); fallback onResponseReceivedCommands/Actions
+     * appendContinuationItemsAction.continuationItems. */
+    private void parseSearchContinuation(JSONObject r, SearchPage page) {
+        JSONObject cc = r.optJSONObject("continuationContents");
+        if (cc != null) {
+            JSONObject slc = cc.optJSONObject("sectionListContinuation");
+            if (slc != null) {
+                JSONArray sections = slc.optJSONArray("contents");
+                if (sections != null) for (int i = 0; i < sections.length(); i++) {
+                    JSONObject sec = sections.optJSONObject(i);
+                    if (sec == null) continue;
+                    JSONObject isr = sec.optJSONObject("itemSectionRenderer");
+                    if (isr != null) parseSearchItems(isr.optJSONArray("contents"), page.items);
+                }
+                page.continuation = nextContinuation(slc);
+                return;
+            }
+        }
+        JSONArray acts = r.optJSONArray("onResponseReceivedCommands");
+        if (acts == null) acts = r.optJSONArray("onResponseReceivedActions");
+        if (acts != null) for (int i = 0; i < acts.length(); i++) {
+            JSONObject ac = acts.optJSONObject(i).optJSONObject("appendContinuationItemsAction");
+            if (ac == null) continue;
+            parseSearchItems(ac.optJSONArray("continuationItems"), page.items);
+            String c = nextContinuation(ac);
+            if (!c.isEmpty()) page.continuation = c;
+        }
+    }
+
+    /** v1.0.53: search videos AND channels, one page at a time.
+     * type: "all" | "video" | "channel". continuation: "" for page 1,
+     * else the token the previous page returned (it already encodes
+     * query+type). Invidious fallback covers page 1 only, videos
+     * only, no continuation. */
+    public SearchPage searchPage(String query, String type, String continuation) throws Exception {
+        SearchPage page = new SearchPage();
+        if (continuation != null && !continuation.isEmpty()) {
+            JSONObject body = clientContext();
+            body.put("continuation", continuation);
+            JSONObject r = innertube("search", body);
+            parseSearchContinuation(r, page);
+            return page;
+        }
+        String t = type == null ? "all" : type;
         try {
             JSONObject body = clientContext();
             body.put("query", query);
+            if ("video".equals(t)) body.put("params", SEARCH_PARAMS_VIDEO);
+            else if ("channel".equals(t)) body.put("params", SEARCH_PARAMS_CHANNEL);
             JSONObject r = innertube("search", body);
-            JSONObject contents = r.optJSONObject("contents");
-            if (contents != null) {
-                JSONObject tc = contents.optJSONObject("twoColumnSearchResultsRenderer");
-                if (tc != null) {
-                    JSONObject pc = tc.optJSONObject("primaryContents");
-                    if (pc != null) {
-                        JSONObject sl = pc.optJSONObject("sectionListRenderer");
-                        if (sl != null) {
-                            JSONArray sections = sl.optJSONArray("contents");
-                            if (sections != null) for (int i = 0; i < sections.length(); i++) {
-                                JSONObject sec = sections.optJSONObject(i);
-                                if (sec == null) continue;
-                                JSONObject isr = sec.optJSONObject("itemSectionRenderer");
-                                if (isr == null) continue;
-                                JSONArray items = isr.optJSONArray("contents");
-                                if (items == null) continue;
-                                for (int j = 0; j < items.length(); j++) {
-                                    JSONObject vr = items.optJSONObject(j).optJSONObject("videoRenderer");
-                                    if (vr == null) continue;
-                                    Video v = new Video();
-                                    v.id = vr.optString("videoId");
-                                    v.title = runsText(vr.optJSONObject("title"));
-                                    v.channel = runsText(vr.optJSONObject("longBylineText"));
-                                    if (v.channel.isEmpty()) v.channel = runsText(vr.optJSONObject("ownerText"));
-                                    v.durationText = runsText(vr.optJSONObject("lengthText"));
-                                    v.durationMs = parseDuration(v.durationText);
-                                    v.thumb = bestThumb(vr.optJSONObject("thumbnail"));
-                                    if (v.id != null && !v.id.isEmpty()) out.add(v);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (!out.isEmpty()) {
-                StartupLog.log("Tim '" + query + "' -> " + out.size() + " ket qua (InnerTube)");
-                return out;
+            parseSearchFirstPage(r, page);
+            if (!page.items.isEmpty()) {
+                StartupLog.log("Tim '" + query + "' [" + t + "] -> " + page.items.size() + " ket qua (InnerTube)"
+                        + (page.continuation.isEmpty() ? "" : " + tiep"));
+                return page;
             }
         } catch (Exception e) {
             StartupLog.log("Tim '" + query + "' InnerTube LOI: " + e + " -> thu Invidious");
             // fall through to Invidious
         }
-        return searchInvidious(query);
+        List<Video> inv = searchInvidious(query);
+        for (Video v : inv) page.items.add(v.toJson());
+        page.continuation = "";
+        return page;
+    }
+
+    /** Search videos (compat wrapper — RemoteServer /api/search now
+     * uses searchPage). Returns list of Video. Falls back to
+     * Invidious on InnerTube failure. */
+    public List<Video> search(String query) throws Exception {
+        SearchPage p = searchPage(query, "all", null);
+        List<Video> out = new ArrayList<>();
+        for (JSONObject o : p.items) {
+            if (!"video".equals(o.optString("kind"))) continue;
+            Video v = new Video();
+            v.id = o.optString("id");
+            v.title = o.optString("title");
+            v.channel = o.optString("channel");
+            v.thumb = o.optString("thumb");
+            v.durationMs = o.optLong("durationMs");
+            v.durationText = o.optString("durationText");
+            if (v.id != null && !v.id.isEmpty()) out.add(v);
+        }
+        if (out.isEmpty()) throw new Exception("search failed on all sources");
+        return out;
+    }
+
+    /** v1.0.53: anonymous WEB client context (Safari UA, same as
+     * the signed-in WEB calls) — used for channel browse, which
+     * works without any sign-in. */
+    private JSONObject webContext() throws Exception {
+        JSONObject client = new JSONObject();
+        client.put("clientName", "WEB");
+        client.put("clientVersion", WEB_CLIENT_VERSION);
+        client.put("hl", "vi");
+        client.put("gl", "VN");
+        client.put("userAgent", VISIONOS_UA);
+        if (!visitorData.isEmpty()) client.put("visitorData", visitorData);
+        JSONObject ctx = new JSONObject();
+        ctx.put("client", client);
+        JSONObject body = new JSONObject();
+        body.put("context", ctx);
+        return body;
+    }
+
+    private JSONObject webBrowseBody(String channelId, String params) throws Exception {
+        JSONObject body = webContext();
+        body.put("browseId", channelId);
+        if (params != null && !params.isEmpty()) body.put("params", params);
+        return body;
+    }
+
+    /** v1.0.53: POST to youtubei/v1/<path> as the anonymous WEB
+     * client (fetchText is ANDROID-UA only). Same error shape
+     * ("HTTP <code>") as innertube(). */
+    private JSONObject innertubeWeb(String path, JSONObject body) throws Exception {
+        if (System.currentTimeMillis() < deadUntil) throw new Exception("innertube cooling down");
+        try {
+            okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/" + path + "?prettyPrint=false")
+                    .header("User-Agent", VISIONOS_UA)
+                    .header("Accept", "application/json")
+                    .header("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8")
+                    .header("Content-Type", "application/json")
+                    .header("X-Goog-Api-Format-Version", "2");
+            rb.post(okhttp3.RequestBody.create(body.toString().getBytes("UTF-8"),
+                    okhttp3.MediaType.parse("application/json")));
+            try (okhttp3.Response resp = newResolveCall(rb.build()).execute()) {
+                String s = resp.body() == null ? "" : resp.body().string();
+                if (resp.code() >= 400) throw new Exception("HTTP " + resp.code() + ": " + s);
+                JSONObject o = new JSONObject(s);
+                if (o.has("responseContext")) {
+                    JSONObject vc = o.optJSONObject("responseContext");
+                    if (vc != null) visitorData = vc.optString("visitorData", visitorData);
+                }
+                return o;
+            }
+        } catch (Exception e) {
+            deadUntil = System.currentTimeMillis() + 60 * 1000;
+            throw e;
+        }
+    }
+
+    /** v1.0.53: video from a lockupViewModel (channel videos tab,
+     * live shape 2026-11-29): contentId = videoId, metadata
+     * .lockupMetadataViewModel.title.content, duration = the
+     * thumbnail badge whose inlinePlaybackBadgeData marks it as a
+     * timestamp ("3:25"; upcoming videos carry "Sắp diễn ra"
+     * instead and get no duration), thumb = last image source. */
+    private static Video videoFromLockup(JSONObject lv) {
+        if (lv == null) return null;
+        Video v = new Video();
+        v.id = lv.optString("contentId");
+        if (v.id == null || v.id.isEmpty()) return null;
+        JSONObject meta = lv.optJSONObject("metadata");
+        if (meta != null) meta = meta.optJSONObject("lockupMetadataViewModel");
+        if (meta != null) v.title = meta.optJSONObject("title").optString("content");
+        JSONObject img = lv.optJSONObject("contentImage");
+        if (img != null) img = img.optJSONObject("thumbnailViewModel");
+        if (img != null) {
+            v.thumb = bestSource(img.optJSONObject("image"));
+            JSONArray overlays = img.optJSONArray("overlays");
+            if (overlays != null) for (int i = 0; i < overlays.length(); i++) {
+                JSONObject b = overlays.optJSONObject(i).optJSONObject("thumbnailBottomOverlayViewModel");
+                if (b == null) continue;
+                JSONArray badges = b.optJSONArray("badges");
+                if (badges == null) continue;
+                for (int j = 0; j < badges.length(); j++) {
+                    JSONObject badge = badges.optJSONObject(j).optJSONObject("thumbnailBadgeViewModel");
+                    if (badge == null) continue;
+                    if (badge.optJSONObject("inlinePlaybackBadgeData") != null) {
+                        v.durationText = badge.optString("text");
+                        v.durationMs = parseDuration(v.durationText);
+                    }
+                }
+            }
+        }
+        return v;
+    }
+
+    /** v1.0.53: the "Video" tab's own endpoint params from a
+     * channel root browse — they differ per channel (live:
+     * "EgZ2aWRlb3PyBgQKAjoA" for DatKaa). The old constant
+     * "EgZ2aWRlb3M%3D" returns the home page, not videos.
+     * Matched by title "Video", else by the EgZ2aWRlb3M prefix. */
+    private static String videoTabParams(JSONObject root) {
+        if (root == null) return null;
+        JSONObject contents = root.optJSONObject("contents");
+        if (contents == null) return null;
+        JSONObject tc = contents.optJSONObject("twoColumnBrowseResultsRenderer");
+        if (tc == null) return null;
+        JSONArray tabs = tc.optJSONArray("tabs");
+        if (tabs == null) return null;
+        String fallback = null;
+        for (int i = 0; i < tabs.length(); i++) {
+            JSONObject tr = tabs.optJSONObject(i).optJSONObject("tabRenderer");
+            if (tr == null) continue;
+            JSONObject ep = tr.optJSONObject("endpoint");
+            if (ep == null) continue;
+            String p = ep.optJSONObject("browseEndpoint").optString("params");
+            if (p == null || p.isEmpty()) continue;
+            if ("Video".equals(tr.optString("title"))) return p;
+            if (fallback == null && p.startsWith("EgZ2aWRlb3M")) fallback = p;
+        }
+        return fallback;
+    }
+
+    /** v1.0.53: channel header from a channel root browse —
+     * metadata.channelMetadataRenderer.title + avatar (the
+     * c4TabbedHeaderRenderer is empty in anonymous responses).
+     * subs stays "" here — the panel already has it from the
+     * search row that opened the channel. */
+    private static Channel channelFromBrowseRoot(JSONObject root, String channelId) {
+        Channel ch = new Channel();
+        ch.id = channelId;
+        JSONObject md = root.optJSONObject("metadata");
+        if (md != null) {
+            JSONObject cm = md.optJSONObject("channelMetadataRenderer");
+            if (cm != null) {
+                ch.title = cm.optString("title");
+                ch.thumb = bestThumb(cm.optJSONObject("avatar"));
+            }
+        }
+        JSONObject header = root.optJSONObject("header");
+        if (header != null) {
+            JSONObject h = header.optJSONObject("c4TabbedHeaderRenderer");
+            if (h != null) {
+                if (ch.title == null || ch.title.isEmpty()) ch.title = runsText(h.optJSONObject("title"));
+                if (ch.thumb == null || ch.thumb.isEmpty()) ch.thumb = bestThumb(h.optJSONObject("avatar"));
+                ch.subs = runsText(h.optJSONObject("subscriberCountText"));
+            }
+        }
+        if (ch.title == null) ch.title = "";
+        return ch;
+    }
+
+    /** v1.0.53: parse a richGridRenderer (videos tab) — lockup
+     * items in order, trailing continuationItemRenderer token. */
+    private void parseRichGrid(JSONObject rg, ChannelPage page) {
+        if (rg == null) return;
+        JSONArray items = rg.optJSONArray("contents");
+        if (items == null) return;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            JSONObject ri = it.optJSONObject("richItemRenderer");
+            if (ri != null) {
+                JSONObject content = ri.optJSONObject("content");
+                if (content == null) continue;
+                JSONObject lv = content.optJSONObject("lockupViewModel");
+                if (lv != null) {
+                    Video v = videoFromLockup(lv);
+                    if (v != null) page.videos.add(v);
+                    continue;
+                }
+                JSONObject vr = content.optJSONObject("videoRenderer");
+                if (vr == null) vr = content.optJSONObject("gridVideoRenderer");
+                if (vr != null) {
+                    Video v = videoFromRenderer(vr);
+                    if (v != null) page.videos.add(v);
+                }
+                continue;
+            }
+            JSONObject ci = it.optJSONObject("continuationItemRenderer");
+            if (ci != null) {
+                JSONObject ep = ci.optJSONObject("continuationEndpoint");
+                if (ep != null) {
+                    String t = ep.optJSONObject("continuationCommand").optString("token");
+                    if (t != null && !t.isEmpty()) page.continuation = t;
+                }
+            }
+        }
+    }
+
+    /** v1.0.53: parse the videos-tab browse response — the
+     * selected tab's richGridRenderer (legacy sectionListRenderer
+     * with videoRenderer items as fallback). */
+    private void parseBrowseVideos(JSONObject r, ChannelPage page) {
+        JSONObject contents = r.optJSONObject("contents");
+        if (contents == null) return;
+        JSONObject tc = contents.optJSONObject("twoColumnBrowseResultsRenderer");
+        if (tc == null) return;
+        JSONArray tabs = tc.optJSONArray("tabs");
+        if (tabs == null) return;
+        for (int i = 0; i < tabs.length(); i++) {
+            JSONObject tr = tabs.optJSONObject(i).optJSONObject("tabRenderer");
+            if (tr == null) continue;
+            JSONObject content = tr.optJSONObject("content");
+            if (content == null) continue;
+            JSONObject rg = content.optJSONObject("richGridRenderer");
+            if (rg != null) { parseRichGrid(rg, page); return; }
+            JSONObject sl = content.optJSONObject("sectionListRenderer");
+            if (sl != null) {
+                JSONArray found = new JSONArray();
+                collectRenderers(sl, "videoRenderer", found);
+                for (int j = 0; j < found.length(); j++) {
+                    Video v = videoFromRenderer(found.optJSONObject(j));
+                    if (v != null) page.videos.add(v);
+                }
+                String c = nextContinuation(sl);
+                if (!c.isEmpty()) page.continuation = c;
+                return;
+            }
+        }
+    }
+
+    /** v1.0.53: parse a browse continuation response — live shape:
+     * onResponseReceivedActions[].appendContinuationItemsAction
+     * .continuationItems (rich items + trailing token). */
+    private void parseBrowseContinuation(JSONObject r, ChannelPage page) {
+        JSONArray acts = r.optJSONArray("onResponseReceivedActions");
+        if (acts == null) acts = r.optJSONArray("onResponseReceivedCommands");
+        if (acts == null) return;
+        for (int i = 0; i < acts.length(); i++) {
+            JSONObject ac = acts.optJSONObject(i).optJSONObject("appendContinuationItemsAction");
+            if (ac == null) continue;
+            JSONArray items = ac.optJSONArray("continuationItems");
+            if (items == null) continue;
+            JSONObject fake = new JSONObject();
+            try { fake.put("contents", items); } catch (Exception ignored) { }
+            parseRichGrid(fake, page);
+            String c = nextContinuation(ac);
+            if (!c.isEmpty()) page.continuation = c;
+        }
+    }
+
+    /** v1.0.53: videos of one channel, one page at a time.
+     * Anonymous WEB browse, two steps (verified live 2026-11-29):
+     * browse the channel root, take the "Video" tab's own params,
+     * browse with them -> richGridRenderer + continuation token.
+     * continuation: "" for page 1, else the token page 1 returned.
+     * Falls back to the signed-in browseChannelVideos() (first page
+     * only) when anonymous browse fails. Channel name is stamped
+     * onto every video (lockup items carry no channel field). */
+    public ChannelPage channelVideosPage(String channelId, String continuation) throws Exception {
+        ChannelPage page = new ChannelPage();
+        if (continuation != null && !continuation.isEmpty()) {
+            JSONObject body = webContext();
+            body.put("continuation", continuation);
+            JSONObject r = innertubeWeb("browse", body);
+            parseBrowseContinuation(r, page);
+            return page;
+        }
+        try {
+            JSONObject root = innertubeWeb("browse", webBrowseBody(channelId, null));
+            page.channel = channelFromBrowseRoot(root, channelId);
+            String tabParams = videoTabParams(root);
+            if (tabParams == null || tabParams.isEmpty()) throw new Exception("khong thay tab Video");
+            JSONObject r = innertubeWeb("browse", webBrowseBody(channelId, tabParams));
+            parseBrowseVideos(r, page);
+            if (!page.videos.isEmpty()) {
+                for (Video v : page.videos)
+                    if (v.channel == null || v.channel.isEmpty()) v.channel = page.channel.title;
+                StartupLog.log("Video cua kenh " + channelId + ": " + page.videos.size() + " video (vo danh)"
+                        + (page.continuation.isEmpty() ? "" : " + tiep"));
+                return page;
+            }
+            throw new Exception("khong co video");
+        } catch (Exception e) {
+            StartupLog.log("Video cua kenh " + channelId + " (vo danh) LOI: " + e + " -> thu dang nhap");
+        }
+        List<Video> signed = browseChannelVideos(channelId);
+        page.videos = signed;
+        page.continuation = "";
+        if (page.channel == null) {
+            page.channel = new Channel();
+            page.channel.id = channelId;
+        }
+        for (Video v : page.videos)
+            if (v.channel == null || v.channel.isEmpty()) v.channel = page.channel.title;
+        return page;
     }
 
     private List<Video> searchInvidious(String query) throws Exception {
