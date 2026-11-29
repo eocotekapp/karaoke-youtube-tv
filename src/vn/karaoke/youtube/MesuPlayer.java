@@ -9,7 +9,6 @@ import com.google.android.exoplayer2.ExoPlayer;
 import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.Player;
-import com.google.android.exoplayer2.ext.okhttp.OkHttpDataSource;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.dash.DashMediaSource;
@@ -98,7 +97,9 @@ public class MesuPlayer {
      * — must ALL go through the local /stream proxy (the proven path:
      * RemoteServer.proxyStream forwards Range and streams bytes).
      * ExoPlayer's HlsMediaSource fetches every one of those through its
-     * DataSource.Factory, so this small OkHttpDataSource subclass
+     * DataSource.Factory, so this small MesuOkHttpDataSource subclass
+     * (v1.0.51: was OkHttpDataSource — extension removed, it crashed
+     * v1.0.50 on every video open via Guava SettableFuture)
      * rewrites ANY URI it is asked to open to the proxy URL. Manifest
      * contents are NOT rewritten. getUri() still returns the ORIGINAL
      * URI so ExoPlayer resolves relative URIs against the real playlist
@@ -117,7 +118,7 @@ public class MesuPlayer {
      * Ipv4FirstDns client) instead of DefaultHttpDataSource, so the
      * proxy fetch uses the same IPv4-first stack as the mint. */
     private static final String PROXY_PREFIX = "http://127.0.0.1:8792/stream?u=";
-    private static class ProxyOkHttpDataSource extends OkHttpDataSource {
+    private static class ProxyOkHttpDataSource extends MesuOkHttpDataSource {
         private Uri originalUri;
         ProxyOkHttpDataSource() {
             super(HttpClients.youtubeCallFactory(), YoutubeApi.UA);
@@ -153,7 +154,7 @@ public class MesuPlayer {
      * Ipv4FirstDns client (same UA, same timeouts — the client
      * carries 15 s connect / 30 s read — and OkHttp follows
      * redirects, including cross-protocol, by default). */
-    private static final HttpDataSource.Factory DIRECT_SAFARI_FACTORY = new OkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
+    private static final HttpDataSource.Factory DIRECT_SAFARI_FACTORY = new MesuOkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
             .setUserAgent(YoutubeApi.VISIONOS_UA);
 
     /** v1.0.31: direct-then-proxy HLS retry state (per track).
@@ -181,8 +182,14 @@ public class MesuPlayer {
      * while mtuooBFGHQE re-resolved and played fine). Per TRACK,
      * not per candidate — reset in play() (new track) and stop(),
      * never in buildSourceForCandidate (a fresh candidate list from
-     * the retry must not re-trigger it). */
+     * the retry must not re-trigger it).
+     * v1.0.51: warpReconnectedForTrack — the ONE WARP reconnect this
+     * track already spent (see onPlayerError). Reset ONLY in play() /
+     * playCandidates() (new track), never in retryResolveAfter403,
+     * or the track could reconnect forever (3 retries -> reconnect
+     * -> 3 retries -> reconnect ...). */
     private volatile int hls403RetryCount = 0;
+    private volatile boolean warpReconnectedForTrack = false;
 
     /** v1.0.35: runtime candidate fallback (the proven-live bug:
      * prepareFromCandidates played the FIRST usable candidate and
@@ -253,7 +260,7 @@ public class MesuPlayer {
         // PROXY_HTTP_FACTORY (HLS) and the one in
         // buildSourceForCandidate (progressive/DASH). Kept as the
         // same shape so a future media-source factory plugs in here.
-        HttpDataSource.Factory http = new OkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
+        HttpDataSource.Factory http = new MesuOkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
                 .setUserAgent(YoutubeApi.UA);
         // v1.0.17: 1080p60 by user demand — the FPT Play 650 did die once on
         // a 1080p60 segment (log 2026-11-28 07:06) but the user explicitly
@@ -333,6 +340,27 @@ public class MesuPlayer {
                     }, 4000);
                     return;
                 }
+                // v1.0.51: 403 budget spent — if WARP is ON and the
+                // tunnel is up, ONE tunnel reconnect (new Cloudflare
+                // egress IP) + a fresh 3-attempt budget for this track,
+                // then a fresh re-resolve. reconnectFor403 returns
+                // false when WARP is not the active path — fall through
+                // to the proxy/candidate paths below. The
+                // warpReconnectedForTrack flag bounds it to once per
+                // track (reset only in play()/playCandidates()).
+                if (!hlsPlayedOnce && isHttp403(error) && !warpReconnectedForTrack) {
+                    WarpManager w = WarpManager.get();
+                    if (w != null && w.isEnabled() && w.isUp()) {
+                        warpReconnectedForTrack = true;
+                        hls403RetryCount = 0;
+                        final String retryId = currentId;
+                        StartupLog.log("Phat " + currentId + ": 403 het luot thu, doi IP WARP roi lay link moi" + hlsFailDetail());
+                        w.reconnectFor403(new Runnable() {
+                            @Override public void run() { retryResolveAfter403(retryId); }
+                        });
+                        return;
+                    }
+                }
                 // v1.0.31 (a): direct-then-proxy HLS retry (mirrors the
                 // original stage's [u, proxyUrl(u)] candidates). If the
                 // current track is a direct-HLS attempt that errored
@@ -401,6 +429,7 @@ public class MesuPlayer {
         hlsPlayedOnce = false;
         // v1.0.37: fresh track — a later 403 still gets its re-resolves.
         hls403RetryCount = 0;
+        warpReconnectedForTrack = false; // v1.0.51: fresh track — one WARP reconnect allowed again
         // v1.0.35: fresh track — no candidate list until resolve returns.
         trackCandidates = null;
         trackCandIndex = 0;
@@ -446,6 +475,7 @@ public class MesuPlayer {
         hlsProxyRetried = false;
         hlsPlayedOnce = false;
         hls403RetryCount = 0;
+        warpReconnectedForTrack = false; // v1.0.51
         trackCandidates = null;
         trackCandIndex = 0;
         StartupLog.log("Phat: " + videoId + " '" + currentTitle + "' (chi phat tu danh sach co san)");
@@ -644,7 +674,7 @@ public class MesuPlayer {
         // v1.0.50: OkHttp on the shared Ipv4FirstDns client — the
         // progressive file URL was minted over IPv4-first DNS, so its
         // fetch must use the same stack.
-        HttpDataSource.Factory http = new OkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
+        HttpDataSource.Factory http = new MesuOkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
                 .setUserAgent(YoutubeApi.UA);
         String playUrl = url;
         if (url.contains("manifest") || url.contains(".m3u8") || url.contains("googlevideo.com")) {
@@ -760,6 +790,7 @@ public class MesuPlayer {
         if (player != null) { player.stop(); player.clearMediaItems(); }
         hlsDirectUrl = null; // v1.0.31: a stopped track has no retry pending
         hls403RetryCount = 0; // v1.0.37: a stopped track has no 403 retry pending
+        warpReconnectedForTrack = false; // v1.0.51: a stopped track has no WARP reconnect pending
         trackCandidates = null; // v1.0.35: a stopped track has no fallback pending
         lastState = -1;
     }

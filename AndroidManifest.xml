@@ -5,8 +5,8 @@
      NO Termux, NO com.gathin.* references. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="vn.karaoke.youtube"
-    android:versionCode="51"
-    android:versionName="1.0.50-pinggy">
+    android:versionCode="52"
+    android:versionName="1.0.51-pinggy">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30" />
 
@@ -97,6 +97,18 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/auto_install_service" />
+        </service>
+        <!-- v1.0.51: WARP (wireguard-android GoBackend) — its VpnService
+             must be declared here (no Gradle manifest merge in the
+             manual build). BIND_VPN_SERVICE is mandatory: the system
+             binds the service only with this permission. -->
+        <service
+            android:name="com.wireguard.android.backend.GoBackend$VpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
         </service>
         <!-- v1.0.42: INSTALL STATUS — PackageInstaller session callback.
              The system sends STATUS_PENDING_USER_ACTION (with the

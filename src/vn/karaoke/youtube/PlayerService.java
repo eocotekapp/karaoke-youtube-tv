@@ -303,6 +303,14 @@ public class PlayerService extends Service {
         StartupLog.log(this, "RemoteServer.start() goi xong, running=" + server.isRunning());
         tunnel.start();
         StartupLog.log(this, "PinggyTunnel.start() goi xong");
+        // v1.0.51: WARP — init the manager; if the user enabled it and
+        // the VPN permission is already granted, the tunnel starts now;
+        // otherwise KaraokeActivity shows the consent dialog on resume.
+        try {
+            WarpManager.init(this).maybeStartOnBoot();
+        } catch (Exception e) {
+            StartupLog.log(this, "WarpManager init LOI: " + e);
+        }
         // Anti-Doze / anti-kill: hold locks for as long as the server + tunnel run.
         // Foreground service (START_STICKY + ongoing notification, mediaPlayback)
         // is what exempts the app from Doze; the locks keep CPU + Wi-Fi alive

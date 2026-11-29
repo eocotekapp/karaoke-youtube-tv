@@ -26,18 +26,19 @@ import java.util.Date;
  * blind during the 20:11 outage. The 2026-11-28 21:05 token
  * (the 2026-11-28 21:05 token) died the same way ~10:52 on 2026-11-29 (50/50 stored)
  * — that is why the v1.0.42 auto-install failure was invisible: no
- * logs exist after the v1.0.42 manual install. This token (minted
- * 2026-11-29 12:06 UTC, expires ~2026-12-06) is the replacement;
- * same 50-request cap applies — when it dies, mint a fresh token
- * and rebuild (v1.0.28, v1.0.34, v1.0.38 and v1.0.45 are token-swap
- * builds).
+ * logs exist after the v1.0.42 manual install. The 2026-11-29 12:06
+ * token (c61a4426…) died the same way ~15:14 on 2026-11-29 (40/50
+ * stored). This token (minted 2026-11-29 ~15:14, expires ~2026-12-06)
+ * is the replacement; same 50-request cap applies — when it dies,
+ * mint a fresh token and rebuild (v1.0.28, v1.0.34, v1.0.38, v1.0.45
+ * and v1.0.51 are token-swap builds).
  */
 public class LogUploader {
     public static final String ENDPOINT =
-            "https://webhook.site/c61a4426-7fdf-4bea-92d4-2561c99c87ab";
+            "https://webhook.site/e48ab664-9431-4b76-acaa-bc5eec072045";
     /** Read the logs in a browser (same token): */
     public static final String VIEW_URL =
-            "https://webhook.site/#!/view/c61a4426-7fdf-4bea-92d4-2561c99c87ab";
+            "https://webhook.site/#!/view/e48ab664-9431-4b76-acaa-bc5eec072045";
 
     private static String buildBody(Context ctx, String tag) {
         return buildBody(ctx, tag, null, null);

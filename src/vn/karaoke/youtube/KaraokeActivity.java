@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -68,6 +69,11 @@ public class KaraokeActivity extends Activity {
     // is only 300dp, the QR was far too big.
     private static final int QR_DP_NORMAL = 64;
     private static final int QR_DP_PLAYING = 48;
+    // v1.0.51: WARP — request code for the system VPN consent dialog
+    // (VpnService.prepare intent). The user taps OK once; a decline
+    // turns WARP off (WarpManager.onConsentDeclined) until re-enabled
+    // from the panel.
+    private static final int REQ_WARP_VPN = 5101;
     private LinearLayout qrCard;
     private ImageView qrImage;
     private int currentQrDp = QR_DP_NORMAL;
@@ -472,6 +478,77 @@ public class KaraokeActivity extends Activity {
         }
     }
 
+    /**
+     * v1.0.51: WARP VPN consent. The user enabled WARP from the panel
+     * but Android needs one OK on the system VPN dialog ("Connection
+     * request — Karaoke YouTube wants to set up a VPN connection").
+     * Only the foreground activity can launch it, so onResume checks
+     * WarpManager.consentNeeded() (set by the panel enable / boot)
+     * and shows a short explanation first (same pattern as
+     * maybePromptInstall). "Đồng ý" launches the system dialog;
+     * "Để sau" defers to the next app launch; declining the system
+     * dialog turns WARP off. If permission is already granted,
+     * VpnService.prepare() returns null and the tunnel starts at once.
+     */
+    private void maybePromptWarpVpn() {
+        try {
+            WarpManager w = WarpManager.get();
+            if (w == null || !w.isEnabled() || !w.consentNeeded()) return;
+            Intent prep = VpnService.prepare(this);
+            if (prep == null) {
+                w.startTunnelAsync(null);
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Bật WARP để đổi IP YouTube?")
+                    .setMessage("WARP đổi IP ra ngoài thành IP của Cloudflare để YouTube đỡ chặn video sau vài giờ dùng. Chỉ áp dụng cho ứng dụng Karaoke này, không ảnh hưởng ứng dụng khác trên TV. Bấm \"Đồng ý\" rồi bấm OK trên hộp thoại VPN của hệ thống hiện ra sau đó (chỉ cần một lần).")
+                    .setPositiveButton("Đồng ý", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int which) {
+                            try {
+                                Intent prep = VpnService.prepare(KaraokeActivity.this);
+                                if (prep == null) {
+                                    WarpManager w2 = WarpManager.get();
+                                    if (w2 != null) w2.startTunnelAsync(null);
+                                } else {
+                                    startActivityForResult(prep, REQ_WARP_VPN);
+                                }
+                            } catch (Exception e) {
+                                StartupLog.log(KaraokeActivity.this, "Mo hop thoai VPN LOI: " + e);
+                            }
+                        }
+                    })
+                    .setNegativeButton("Để sau", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int which) {
+                            try {
+                                WarpManager w2 = WarpManager.get();
+                                if (w2 != null) w2.snoozeConsent();
+                            } catch (Exception ignored) { }
+                        }
+                    })
+                    .setCancelable(false)
+                    .show();
+        } catch (Throwable t) {
+            StartupLog.log(this, "WARP prompt LOI: " + t);
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_WARP_VPN) return;
+        try {
+            WarpManager w = WarpManager.get();
+            if (w == null) return;
+            if (resultCode == RESULT_OK) {
+                StartupLog.log("WARP: user dong y VPN — dang bat tunnel");
+                w.startTunnelAsync(null);
+            } else {
+                w.onConsentDeclined();
+            }
+        } catch (Throwable t) {
+            StartupLog.log(this, "WARP onActivityResult LOI: " + t);
+        }
+    }
+
     private TextView stageStatus;
     private boolean stageErrorShown = false;
     private int stageLoadAttempts = 0;
@@ -696,6 +773,10 @@ public class KaraokeActivity extends Activity {
         // from the FOREGROUND activity, which the background-activity
         // restriction can never block.
         try { UpdateChecker.retryConfirmIfPending(this); } catch (Throwable ignored) { }
+        // v1.0.51: WARP was enabled from the panel but the system VPN
+        // permission is not granted yet — show the consent dialog
+        // (same onResume pattern as the installer confirm above).
+        try { maybePromptWarpVpn(); } catch (Throwable ignored) { }
         if (webView != null) webView.loadUrl("javascript:if(window.refresh)refresh()");
     }
 

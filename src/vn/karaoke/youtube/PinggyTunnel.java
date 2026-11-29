@@ -5,8 +5,14 @@ import android.content.SharedPreferences;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
+import com.jcraft.jsch.SocketFactory;
 import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -111,6 +117,33 @@ public class PinggyTunnel {
     public String getPublicUrl() { return publicUrl; }
     public String getState() { return state; }
 
+    /** v1.0.51: WARP — JSch creates its TCP socket inside
+     * Session.connect() with no hook, so protect() the socket at
+     * creation time (when WARP is already up) and keep a reference so
+     * WarpManager can protect the EXISTING socket when WARP comes up
+     * later. Without this the Pinggy control channel would be routed
+     * into the WARP tunnel and die with it. Best-effort: a failed
+     * protect() never fails the connect. */
+    private volatile Socket currentSocket;
+    private final SocketFactory socketFactory = new SocketFactory() {
+        @Override public Socket createSocket(String host, int port) throws IOException, java.net.UnknownHostException {
+            Socket s = new Socket();
+            currentSocket = s;
+            try {
+                WarpManager w = WarpManager.get();
+                if (w != null) w.protectSocket(s);
+            } catch (Exception ignored) { }
+            s.connect(new InetSocketAddress(host, port), 20000);
+            return s;
+        }
+        @Override public InputStream getInputStream(Socket socket) throws IOException { return socket.getInputStream(); }
+        @Override public OutputStream getOutputStream(Socket socket) throws IOException { return socket.getOutputStream(); }
+    };
+
+    /** The socket of the current SSH session (null when disconnected)
+     * — WarpManager protects it when the tunnel comes up. */
+    public Socket getCurrentSocket() { return currentSocket; }
+
     private void setState(String s) {
         state = s;
         // Full telemetry: every tunnel state is logged, and the important
@@ -185,6 +218,7 @@ public class PinggyTunnel {
         StartupLog.log("Pinggy: " + (pro ? "Pro" : "free"));
         JSch jsch = new JSch();
         Session session = jsch.getSession(user, host, 443);
+        session.setSocketFactory(socketFactory); // v1.0.51: protect() the socket from WARP routing
         session.setConfig("StrictHostKeyChecking", "no");
         session.setConfig("ServerAliveInterval", "30");
         session.setConfig("PreferredAuthentications", "publickey,password,keyboard-interactive");
@@ -231,6 +265,7 @@ public class PinggyTunnel {
             try { ch.disconnect(); } catch (Exception ignored) { }
         } finally {
             try { session.disconnect(); } catch (Exception ignored) { }
+            currentSocket = null; // v1.0.51: session over — no socket to protect
         }
         publicUrl = "";
         if (wantRun) setState("reconnecting");

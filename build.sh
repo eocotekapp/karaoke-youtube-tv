@@ -13,7 +13,7 @@ export PATH="$JAVA_BIN:$PATH"
 cd "$APP"
 
 DEPS=""
-for j in libs/extracted/*-classes.jar libs/jsch-0.2.9.jar libs/guava-31.1-android.jar libs/annotation-1.3.0.jar libs/collection-1.2.0.jar libs/okhttp-4.9.3.jar libs/okio-2.10.0.jar libs/kotlin-stdlib-1.7.10.jar libs/annotations-13.0.jar; do
+for j in libs/extracted/*-classes.jar libs/jsch-0.2.9.jar libs/guava-31.1-android.jar libs/failureaccess-1.0.1.jar libs/annotation-1.3.0.jar libs/collection-1.2.0.jar libs/okhttp-4.9.3.jar libs/okio-2.10.0.jar libs/kotlin-stdlib-1.7.10.jar libs/annotations-13.0.jar; do
   DEPS="$DEPS:$j"
 done
 DEPS="${DEPS#:}"
@@ -38,6 +38,9 @@ ls -la build/dex/
 
 echo "=== 5. them dex vao apk ==="
 (cd build/dex && "$JAVA_BIN/jar" uf ../app-unsigned.apk classes.dex)
+
+echo "=== 5b. them libwg-go.so (WARP, v1.0.51) ==="
+(cd libs/wg-go && "$JAVA_BIN/jar" uf ../../build/app-unsigned.apk lib/armeabi-v7a/libwg-go.so)
 
 echo "=== 6. zipalign ==="
 "$BT/zipalign" -f 4 build/app-unsigned.apk build/app-aligned.apk
