@@ -367,6 +367,9 @@ public class PlayerService extends Service {
                 if (tunnel != null && tunnel.isEnabled()
                         && "off".equals(tunnel.getState())) tunnel.start();
                 if (updateChecker != null) updateChecker.maybeCheckPeriodic();
+                // v1.0.52: WARP watchdog — non-blocking (the probe runs
+                // on its own thread, throttled to 1/60 s inside).
+                try { WarpManager w = WarpManager.get(); if (w != null) w.watchdogTick(); } catch (Exception ignored) { }
             } catch (Exception ignored) { }
             handler.postDelayed(this, 10000);
         }
@@ -835,9 +838,46 @@ public class PlayerService extends Service {
         });
     }
 
+    /** v1.0.52: stop for the update (like stopPlayer, but the reason
+     * is the updater, not the user — the log must not say the user
+     * stopped it). Same effect: cancels every pending auto-advance
+     * and sets the flag so no automatic path replays during the
+     * download/install. After the install the app relaunches (fresh
+     * process, flag reset); if the update fails, the video stays
+     * stopped until the user presses play. */
+    private void stopForUpdate() {
+        cancelBackoff("cap nhat");
+        userStopped = true;
+        stallPolls = 0;
+        playerAction("stop", new Runnable() {
+            @Override public void run() { if (player != null) player.stop(); }
+        });
+    }
+
+    /** v1.0.52: the update flow — stop the video, drop the overlay
+     * video window and bring the app's main screen forward so the
+     * user watches "Đang tải bản cập nhật…" and the installer can
+     * open without the video in the way. Called by UpdateChecker
+     * ONLY when a real new version was found (never on routine
+     * no-update checks). */
+    public void exitVideoForUpdate(String versionName) {
+        try {
+            StartupLog.log("Cap nhat: thoat video de cap nhat " + versionName);
+            stopForUpdate();
+            videoOverlayDismissedByUser = false;
+            hideVideoOverlay();
+            bringActivityToFront("update", versionName);
+        } catch (Throwable t) {
+            StartupLog.log("Cap nhat: thoat video LOI: " + t);
+        }
+    }
+
     // v1.0.23: delayed bring-to-front check (see playNow()). One reusable
     // Runnable; pendingFsTitle carries the track name for the notification.
     private String pendingFsTitle = "";
+    /** v1.0.52: the pending bring-to-front is for the update flow
+     * (not a track) — the fallback notification says so. */
+    private boolean pendingFsUpdate = false;
     private final Runnable bringToFrontCheck = new Runnable() {
         @Override public void run() {
             try {
@@ -856,6 +896,9 @@ public class PlayerService extends Service {
     public void playNow(LibraryState.Item it) {
         if (it == null) return;
         String title = it.title == null ? "" : it.title;
+        // v1.0.52: a new track starts — the user is playing again, so
+        // an update banner (if any) no longer applies.
+        try { KaraokeActivity.hideUpdateBanner(); } catch (Throwable ignored) { }
         // v1.0.21: the video renders to the SurfaceView inside KaraokeActivity.
         // If the user is on the home screen / another app, the activity is
         // not in the foreground, so there is NO surface at all — the track
@@ -935,29 +978,7 @@ public class PlayerService extends Service {
             // nothing) — the fresh token caps at 50 requests.
             handler.removeCallbacks(playBgUpload);
             handler.postDelayed(playBgUpload, 2000);
-            try {
-                StartupLog.log("Mo app: startActivity dua Karaoke len truoc");
-                Intent ai = new Intent(this, KaraokeActivity.class);
-                ai.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                startActivity(ai);
-                StartupLog.log("Dua Karaoke len truoc khi phat");
-            } catch (Throwable t) {
-                StartupLog.log("Dua Karaoke len truoc LOI (am thanh van phat): " + t);
-            }
-            // v1.0.23 fallback: the start above can be dropped silently (see
-            // audit). ~1 s later, check whether the activity actually came
-            // to the front; if not, post a HIGH-PRIORITY notification with a
-            // FULL-SCREEN INTENT — the mechanism Android provides for showing
-            // UI from a background service (incoming calls). On an unlocked
-            // TV box this normally surfaces as a heads-up the user opens with
-            // one remote OK press, and on many TV firmwares it opens the
-            // activity straight away. Never breaks playback: everything is
-            // wrapped, audio keeps playing no matter what.
-            pendingFsTitle = title;
-            handler.removeCallbacks(bringToFrontCheck);
-            handler.postDelayed(bringToFrontCheck, 1000);
+            bringActivityToFront("play", title);
         }
         // v1.0.26: even play() goes through the choke point — play() itself
         // is safe from any thread (it defers all ExoPlayer calls to the
@@ -970,6 +991,34 @@ public class PlayerService extends Service {
             @Override public void run() { player.play(it.id, title); }
         });
         onStartedPlaying();
+    }
+
+    /** v1.0.52: bring KaraokeActivity to the front — the mechanism
+     * playNow() used inline (direct startActivity first, full-screen
+     * intent ~1 s later if the activity still is not foreground).
+     * Reused by exitVideoForUpdate(). mode "play" keeps the old
+     * "Đang phát" notification text; mode "update" says the update
+     * is in progress. The start can be dropped silently by the
+     * system (v1.0.23 audit) — the delayed check + full-screen
+     * intent below is the fallback that does not depend on the
+     * background-activity-start exemption. Never breaks playback:
+     * everything is wrapped. */
+    public void bringActivityToFront(String mode, String title) {
+        pendingFsTitle = title == null ? "" : title;
+        pendingFsUpdate = "update".equals(mode);
+        try {
+            StartupLog.log("Mo app: startActivity dua Karaoke len truoc (" + mode + ")");
+            Intent ai = new Intent(this, KaraokeActivity.class);
+            ai.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            startActivity(ai);
+            StartupLog.log("Dua Karaoke len truoc khi phat");
+        } catch (Throwable t) {
+            StartupLog.log("Dua Karaoke len truoc LOI (am thanh van phat): " + t);
+        }
+        handler.removeCallbacks(bringToFrontCheck);
+        handler.postDelayed(bringToFrontCheck, 1000);
     }
 
     /** v1.0.23: high-priority notification carrying a full-screen intent to
@@ -995,6 +1044,13 @@ public class PlayerService extends Service {
             else b = new Notification.Builder(this);
             String text = "Đang phát" + (title == null || title.isEmpty() ? "" : ": " + title)
                     + " — mở để xem video";
+            // v1.0.52: the bring-to-front is for the update flow — say
+            // so on the notification instead of "Đang phát".
+            if (pendingFsUpdate) {
+                text = "Đang cập nhật Karaoke"
+                        + (title == null || title.isEmpty() ? "" : " " + title)
+                        + " — mở để xem tiến trình";
+            }
             Notification n = b.setContentTitle("Karaoke YouTube")
                     .setContentText(text)
                     .setSmallIcon(R.drawable.ic_app)

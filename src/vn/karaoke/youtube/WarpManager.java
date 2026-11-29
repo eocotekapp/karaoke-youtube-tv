@@ -67,6 +67,23 @@ import org.json.JSONObject;
  * re-resolve hiện có đã thử xong — MesuPlayer gọi reconnectFor403),
  * + POST /api/warp (admin token) + nút "Đổi IP (WARP)" trên panel.
  *
+ * v1.0.52 — TUNNEL CHẾT NGẦM (chứng minh live 2026-11-29 15:47–15:52):
+ * user bấm OK trên dialog VPN, log ghi "tunnel UP / da bat (tunnel
+ * len) / protect socket Pinggy: ok" — nhưng warpIp RỖNG suốt 5 phút,
+ * player đóng băng ở 56s, /api/resolve/test treo 45s không trả gì,
+ * KHÔNG có log mới nào sau đó (stall im lặng). Tắt WARP từ panel xong
+ * mọi thứ sống lại ngay. Nguyên nhân: setState(UP) chỉ chứng minh
+ * interface lên, không chứng minh egress chạy — handshake WireGuard
+ * có thể không bao giờ xong mà GoBackend vẫn báo UP, và app tin nó:
+ * mọi gọi mạng YouTube đi vào tunnel chết rồi treo theo, không có
+ * fallback. Sửa ở 3 chỗ: (1) sau khi setState(UP), KIỂM CHỨNG egress
+ * thật (probe api.ipify.org tối đa 3 lần, ~15s) — fail thì TỰ TẮT
+ * WARP, quay lại IP trực tiếp, log "WARP chet, dung lai IP truc
+ * tiep"; (2) watchdog 60s khi WARP đang bật — probe fail thì
+ * reconnect 1 lần, fail nữa thì tự tắt + log; (3) warpUp chỉ true
+ * khi egress đã được kiểm chứng (ifaceUp riêng cho interface).
+ * Panel hiện lý do chết qua warpError (/api/state + /api/warp).
+ *
  * Lưu trữ: account + key mã hóa AndroidKeyStore AES/GCM (cùng alias
  * "karaoke_yt_auth" với YouTubeAuth — cùng một key của app), prefs
  * "karaoke_warp", blob "warp_enc". KHÔNG log token/key bao giờ.
@@ -93,10 +110,30 @@ public class WarpManager {
     private volatile GoBackend backend;
     private final WarpTunnel tunnel = new WarpTunnel();
     private volatile boolean warpUp = false;
+    /** v1.0.52: the WireGuard interface itself is UP (setState(UP)
+     * returned) — distinct from warpUp, which additionally means
+     * the egress was VERIFIED to carry traffic. stopTunnelSync
+     * must bring the interface down even when verification failed
+     * (warpUp never became true), or a dead interface would linger
+     * and keep swallowing the app's packets. */
+    private volatile boolean ifaceUp = false;
     private volatile String lastError = "";
     private volatile String egressIp = "";
     private volatile long lastReconnectAt = 0;
     private volatile boolean reconnecting = false;
+
+    // v1.0.52: watchdog state — probed from PlayerService.watchdog
+    // (every 10 s, main thread) but throttled to one probe per 60 s,
+    // always on a background thread (a 5 s probe must never block
+    // the main thread). A failed probe reconnects ONCE; a second
+    // consecutive failure auto-disables WARP — the player and the
+    // panel keep working on the direct IP instead of hanging on a
+    // dead tunnel.
+    private static final long WATCHDOG_PROBE_INTERVAL_MS = 60L * 1000;
+    private volatile long lastWatchdogProbeMs = 0;
+    private volatile boolean watchdogProbing = false;
+    private volatile int watchdogFails = 0;
+    private volatile boolean watchdogReconnectUsed = false;
 
     /** Tunnel impl — name must match [a-zA-Z0-9_=+.-]{1,15}. */
     private class WarpTunnel implements Tunnel {
@@ -161,6 +198,8 @@ public class WarpManager {
     public void setEnabled(boolean on) {
         try { prefs().edit().putBoolean(KEY_ENABLED, on).apply(); } catch (Exception ignored) { }
         if (on) {
+            watchdogFails = 0;
+            watchdogReconnectUsed = false;
             StartupLog.log("WARP: bat");
             LogUploader.send("WARP");
             startTunnelAsync(null);
@@ -266,6 +305,91 @@ public class WarpManager {
         return true;
     }
 
+    /** v1.0.52: watchdog — called from PlayerService.watchdog (main
+     * thread, every 10 s). Non-blocking: only schedules a probe
+     * thread when 60 s have passed since the last one and the tunnel
+     * is supposed to be up. A failed probe reconnects ONCE; a
+     * second consecutive failure auto-disables WARP (see
+     * autoDisableDead) — the player and the panel keep working on
+     * the direct IP instead of hanging on a dead tunnel. */
+    public void watchdogTick() {
+        try {
+            if (!isEnabled() || !warpUp) return;
+            if (watchdogProbing) return;
+            long now = System.currentTimeMillis();
+            if (now - lastWatchdogProbeMs < WATCHDOG_PROBE_INTERVAL_MS) return;
+            lastWatchdogProbeMs = now;
+            watchdogProbing = true;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { watchdogProbeOnce(); }
+                    finally { watchdogProbing = false; }
+                }
+            }, "warp-watchdog").start();
+        } catch (Exception ignored) { }
+    }
+
+    private void watchdogProbeOnce() {
+        String ip = probeEgressIp();
+        if (ip != null) {
+            egressIp = ip;
+            watchdogFails = 0;
+            watchdogReconnectUsed = false;
+            return;
+        }
+        watchdogFails++;
+        StartupLog.log("WARP watchdog: egress chet (lan " + watchdogFails + ")");
+        if (!watchdogReconnectUsed) {
+            watchdogReconnectUsed = true;
+            StartupLog.log("WARP watchdog: thu reconnect 1 lan");
+            reconnectAsync(new Runnable() {
+                @Override public void run() {
+                    // The reconnect runs on the MAIN thread here
+                    // (reconnectAsync posts onDone there) — never
+                    // probe from it; the re-check goes on its own
+                    // background thread. startTunnelSync verifies the
+                    // egress itself; a dead reconnect auto-disables
+                    // there, so isEnabled()==false means it is over.
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            if (!isEnabled()) return;
+                            String ip2 = probeEgressIp();
+                            if (ip2 != null) {
+                                egressIp = ip2;
+                                watchdogFails = 0;
+                                watchdogReconnectUsed = false;
+                                StartupLog.log("WARP watchdog: reconnect xong, IP " + ip2);
+                            } else {
+                                autoDisableDead("egress chet sau reconnect");
+                            }
+                        }
+                    }, "warp-watchdog-recheck").start();
+                }
+            });
+            return;
+        }
+        autoDisableDead("egress chet (watchdog)");
+    }
+
+    /** v1.0.52: the tunnel is dead (egress never answered, or died
+     * mid-session and one reconnect did not revive it) — turn WARP
+     * OFF by itself and fall back to the direct IP, so the player
+     * and the panel keep working. The reason is kept in lastError()
+     * and shown on the panel (warpError in /api/state). Called only
+     * from background threads (warp-start / watchdog) — the tunnel
+     * is stopped synchronously first, so the WARP log upload below
+     * definitely goes out on the direct path. */
+    private void autoDisableDead(String why) {
+        stopTunnelSync();
+        try { prefs().edit().putBoolean(KEY_ENABLED, false).apply(); } catch (Exception ignored) { }
+        setConsentNeeded(false);
+        lastError = why;
+        watchdogFails = 0;
+        watchdogReconnectUsed = false;
+        StartupLog.log("WARP chet, dung lai IP truc tiep (" + why + ")");
+        LogUploader.send("WARP");
+    }
+
     private boolean startTunnelSync() {
         try {
             if (warpUp) return true;
@@ -288,11 +412,25 @@ public class WarpManager {
             Config config = buildConfig(creds);
             if (backend == null) backend = new GoBackend(appCtx);
             backend.setState(tunnel, Tunnel.State.UP, config);
+            ifaceUp = true;
+            protectPinggySocket();
+            // v1.0.52: UP at the interface level is NOT proof — on
+            // 2026-11-29 the tunnel reported UP while the egress was
+            // dead, and every YouTube call then hung silently with
+            // warpIp empty for 5+ min. Verify the egress really
+            // answers before calling the tunnel up; a dead tunnel is
+            // auto-disabled here, so no YouTube call ever hangs on it.
+            String ip = verifyEgressSync();
+            if (ip == null) {
+                autoDisableDead("egress khong chay");
+                return false;
+            }
+            egressIp = ip;
             warpUp = true;
             lastError = "";
-            StartupLog.log("WARP: da bat (tunnel len)");
-            protectPinggySocket();
-            refreshEgressIp();
+            watchdogFails = 0;
+            watchdogReconnectUsed = false;
+            StartupLog.log("WARP: da bat (tunnel len, IP " + ip + ")");
             LogUploader.send("WARP");
             return true;
         } catch (BackendException e) {
@@ -310,13 +448,14 @@ public class WarpManager {
 
     private void stopTunnelSync() {
         try {
-            if (backend != null && warpUp) {
+            if (backend != null && ifaceUp) {
                 backend.setState(tunnel, Tunnel.State.DOWN, null);
             }
         } catch (Exception e) {
             StartupLog.log("WARP: tat LOI: " + e);
         } finally {
             warpUp = false;
+            ifaceUp = false;
             egressIp = "";
         }
     }
@@ -550,31 +689,45 @@ public class WarpManager {
 
     // ---------- helpers ----------
 
-    /** Egress IP (for the panel status line) — best-effort, through
-     * the tunnel when it is up (app traffic). Cached; never blocks. */
-    private void refreshEgressIp() {
-        new Thread(new Runnable() {
-            @Override public void run() {
-                try {
-                    HttpURLConnection c = (HttpURLConnection) new URL("https://api.ipify.org").openConnection();
-                    c.setConnectTimeout(5000);
-                    c.setReadTimeout(5000);
-                    if (c.getResponseCode() == 200) {
-                        InputStream in = c.getInputStream();
-                        StringBuilder sb = new StringBuilder();
-                        byte[] buf = new byte[64];
-                        int r;
-                        while ((r = in.read(buf)) != -1) sb.append(new String(buf, 0, r, "UTF-8"));
-                        String ip = sb.toString().trim();
-                        if (!ip.isEmpty() && ip.length() < 64) {
-                            egressIp = ip;
-                            StartupLog.log("WARP: IP ra ngoai " + ip);
-                        }
-                    }
-                    c.disconnect();
-                } catch (Exception ignored) { }
+    /** v1.0.52: ONE egress probe — a tiny GET to api.ipify.org
+     * through the tunnel (app traffic is routed into it). 5 s
+     * connect + 5 s read. Returns the egress IP, or null when
+     * nothing came back. Called ONLY from background threads
+     * (tunnel start / watchdog) — never the main thread. */
+    private String probeEgressIp() {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("https://api.ipify.org").openConnection();
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(5000);
+            if (c.getResponseCode() == 200) {
+                InputStream in = c.getInputStream();
+                StringBuilder sb = new StringBuilder();
+                byte[] buf = new byte[64];
+                int r;
+                while ((r = in.read(buf)) != -1) sb.append(new String(buf, 0, r, "UTF-8"));
+                String ip = sb.toString().trim();
+                if (!ip.isEmpty() && ip.length() < 64) return ip;
             }
-        }, "warp-ip").start();
+        } catch (Exception ignored) { }
+        finally { if (c != null) c.disconnect(); }
+        return null;
+    }
+
+    /** v1.0.52: verify the tunnel REALLY carries traffic —
+     * GoBackend setState(UP) only proves the interface came up; on
+     * 2026-11-29 the tunnel reported UP while the egress was dead,
+     * and every YouTube call then hung silently with warpIp empty
+     * for 5+ min. Up to 3 probes (~15 s total — the handshake
+     * needs a few seconds after UP). Returns the egress IP on
+     * success, null when the tunnel is dead. */
+    private String verifyEgressSync() {
+        for (int i = 0; i < 3; i++) {
+            String ip = probeEgressIp();
+            if (ip != null) return ip;
+            StartupLog.log("WARP: kiem tra egress lan " + (i + 1) + "/3 khong co tra loi");
+        }
+        return null;
     }
 
     private JSONObject requestJson(String method, String urlStr, String body, String bearer) {

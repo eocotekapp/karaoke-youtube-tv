@@ -113,6 +113,15 @@ public class UpdateChecker {
     private static final String PROVIDER_AUTHORITY_SUFFIX = ".fileprovider";
 
     private final Context ctx;
+    /** v1.0.52: the owning PlayerService (ctx IS the service when
+     * constructed from PlayerService.onCreate — the only call site),
+     * so the update flow can exit the video. Null when constructed
+     * with a plain application context (never in practice). */
+    private final PlayerService service;
+    /** v1.0.52: the version the video was already exited for — the
+     * exit runs once per version, never again on the 1-min poll
+     * while the same install is pending. */
+    private static final String KEY_EXITED_VERSION = "update_exited_version";
     private volatile boolean checking = false;
     private volatile boolean available = false;
     private volatile int remoteCode = 0;
@@ -244,7 +253,36 @@ public class UpdateChecker {
         }
     }
 
-    public UpdateChecker(Context ctx) { this.ctx = ctx.getApplicationContext(); }
+    public UpdateChecker(Context ctx) {
+        this.service = (ctx instanceof PlayerService) ? (PlayerService) ctx : null;
+        this.ctx = ctx.getApplicationContext();
+    }
+
+    /** v1.0.52: a real new version exists — exit the video to the
+     * home screen BEFORE downloading, so the user never has to exit
+     * manually and watches the banner ("Đang tải bản cập nhật…")
+     * while it downloads. Runs once per version. Skipped when the
+     * unknown-sources grant is missing (the install cannot proceed
+     * anyway — the video keeps playing and the panel shows the
+     * grant message). Never called on routine no-update checks:
+     * only doCheck()'s code > own branch, the already-downloaded
+     * re-prompt and installUploadedApk() reach here. */
+    private void exitVideoForUpdate(int code, String name, String bannerText) {
+        try {
+            if (prefs().getInt(KEY_EXITED_VERSION, 0) == code) return;
+            if (Build.VERSION.SDK_INT >= 26
+                    && !ctx.getPackageManager().canRequestPackageInstalls()) {
+                StartupLog.log("Cap nhat: chua cap quyen cai dat — khong thoat video (ban " + code + ")");
+                return;
+            }
+            if (service == null) return;
+            prefs().edit().putInt(KEY_EXITED_VERSION, code).apply();
+            service.exitVideoForUpdate(name);
+            KaraokeActivity.showUpdateBanner(bannerText);
+        } catch (Throwable t) {
+            StartupLog.log("Cap nhat: thoat video de cap nhat LOI: " + t);
+        }
+    }
 
     // ---------- state for the panel (/api/state) ----------
     public String getState() { return state; }
@@ -379,6 +417,11 @@ public class UpdateChecker {
         remoteName = name;
         remoteUrl = apkUrl;
         StartupLog.log("Cap nhat: co ban moi " + code + " " + name);
+        // v1.0.52: exit the video to the home screen NOW (before the
+        // download) — the user asked for it 2026-11-29 15:52: no
+        // manual video exit, the home screen shows "Đang tải bản
+        // cập nhật…" while it downloads, then the installer opens.
+        exitVideoForUpdate(code, name, "Đang tải bản cập nhật " + name + "…");
         // UPDATE upload #1 (found): once per version — the token caps at
         // 50 requests, so never upload on routine no-update checks.
         try {
@@ -406,6 +449,10 @@ public class UpdateChecker {
         state = "downloading";
         recordStep(ctx, "downloading", "");
         StartupLog.log("Cap nhat: dang tai");
+        // v1.0.52: (re-)show the banner — a retry after an earlier
+        // failure must not leave the old error text on the TV.
+        try { KaraokeActivity.showUpdateBanner("Đang tải bản cập nhật " + remoteName + "…"); }
+        catch (Throwable ignored) { }
         deleteStaleApks(code);
         File tmp = new File(ctx.getCacheDir(), "karaoke-update-" + code + ".apk.tmp");
         File dst = apkFile(code);
@@ -436,6 +483,10 @@ public class UpdateChecker {
             state = "ready";
             recordStep(ctx, "downloaded", "");
             StartupLog.log("Cap nhat: da tai xong");
+            // v1.0.52: the download is done — the TV banner now says
+            // the installer is opening (promptInstall below).
+            try { KaraokeActivity.showUpdateBanner("Đã tải xong — đang mở màn hình cài đặt…"); }
+            catch (Throwable ignored) { }
             // UPDATE upload #2 (downloaded): once per version.
             try {
                 if (prefs().getInt("update_dl_notified_version", 0) != code) {
@@ -492,6 +543,17 @@ public class UpdateChecker {
         StartupLog.log("Cap nhat: LOI " + msg);
         recordStep(ctx, "error", msg);
         state = "error";
+        // v1.0.52: an update was in flight (the video was already
+        // exited for it) — say so on the TV banner instead of
+        // leaving "Đang tải…" up forever. The banner clears when
+        // the user plays again (PlayerService.playNow).
+        try {
+            if (available && remoteCode > 0) {
+                String m = msg == null ? "" : msg;
+                if (m.length() > 60) m = m.substring(0, 60) + "…";
+                KaraokeActivity.showUpdateBanner("Cập nhật lỗi: " + m);
+            }
+        } catch (Throwable ignored) { }
         // Retry in 30 min instead of 1 min: move the last-check stamp back.
         try {
             long retryAt = System.currentTimeMillis() - CHECK_INTERVAL_MS + RETRY_AFTER_ERROR_MS;
@@ -555,6 +617,11 @@ public class UpdateChecker {
                 state = "grant";
                 recordStep(ctx, "grant", "chua cap quyen cai dat (can mo Cai dat)");
                 StartupLog.log("Cap nhat: chua cap quyen cai dat (can mo Cai dat)");
+                // v1.0.52: the install cannot proceed — say so on the
+                // TV banner (the video was NOT exited for this, see
+                // exitVideoForUpdate's grant check).
+                try { KaraokeActivity.showUpdateBanner("Cần cấp quyền cài đặt — mở Cài đặt trên TV để cho phép"); }
+                catch (Throwable ignored) { }
                 return;
             }
             // v1.0.45: a fresh confirm is already waiting for this
@@ -656,6 +723,10 @@ public class UpdateChecker {
             state = "ready";
             recordStep(ctx, "downloaded", "");
             StartupLog.log("Cap nhat: da nhan file upload (ban " + code + ")");
+            // v1.0.52: same auto-exit as the version.json path — the
+            // user must not have to exit the video by hand for an
+            // uploaded APK either.
+            exitVideoForUpdate(code, remoteName, "Đã nhận bản " + remoteName + " — đang cài đặt…");
             promptInstall();
         } catch (Throwable t) {
             recordStep(ctx, "error", "cai file upload LOI: " + t);

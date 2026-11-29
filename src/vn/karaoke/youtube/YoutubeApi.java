@@ -67,6 +67,46 @@ public class YoutubeApi {
      * signed-in-web / signed-in-tvhtml5 / signed-in-android /
      * visionos / android / invidious; code is the HTTP code when
      * known ("" otherwise). Cleared at the start of resolve(). */
+    /** v1.0.52: HARD deadline for one resolve() — 25 s from the
+     * first call. WHY: on 2026-11-29 a dead WARP tunnel made
+     * /api/resolve/test hang 45 s+ with no reply: each ladder step
+     * has its own 15 s connect / 30 s read timeout, so the
+     * AGGREGATE was unbounded (signed-in web + tvhtml5 + android +
+     * visionos x2 + invidious, one after another). Every fetch
+     * below checks the deadline before starting AND caps its OkHttp
+     * call at the remaining budget (see newResolveCall), so a
+     * resolve can never run past ~25 s however dead the network
+     * is. 0 = no resolve in flight (search / oEmbed on the shared
+     * instance are unaffected). Set + cleared by the resolve()
+     * wrapper in a finally, so a reused instance can never carry
+     * a stale deadline into a later call. */
+    private static final long RESOLVE_DEADLINE_MS = 25000;
+    private volatile long resolveDeadlineMs = 0;
+
+    private void checkResolveDeadline() throws Exception {
+        long d = resolveDeadlineMs;
+        if (d > 0 && System.currentTimeMillis() > d) throw new Exception("resolve timeout 25s");
+    }
+
+    /** v1.0.52: build an OkHttp call capped at the remaining
+     * resolve budget (when a deadline is set) — a fetch that
+     * starts just before the deadline must not run a full 15 s
+     * connect + 30 s read past it. No deadline (0) means the
+     * client's own timeouts apply, unchanged. Media fetches
+     * (ExoPlayer data source, /stream proxy) never go through
+     * here, so a long segment download is never cut short by
+     * this. */
+    private okhttp3.Call newResolveCall(okhttp3.Request req) {
+        okhttp3.Call call = HttpClients.youtube().newCall(req);
+        long d = resolveDeadlineMs;
+        if (d > 0) {
+            long left = d - System.currentTimeMillis();
+            if (left <= 0) left = 1;
+            call.timeout().deadline(left, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+        return call;
+    }
+
     private final JSONArray resolveAttempts = new JSONArray();
     public JSONArray getResolveAttempts() {
         JSONArray out = new JSONArray();
@@ -169,6 +209,7 @@ public class YoutubeApi {
      * as the old HttpURLConnection version, so every caller (and
      * httpCodeOf) behaves identically. */
     private String fetchText(String urlStr, String postJson) throws Exception {
+        checkResolveDeadline(); // v1.0.52
         okhttp3.Request.Builder rb = new okhttp3.Request.Builder().url(urlStr)
                 .header("User-Agent", UA)
                 .header("Accept", "application/json")
@@ -178,7 +219,7 @@ public class YoutubeApi {
                     okhttp3.MediaType.parse("application/json")));
             rb.header("X-Goog-Api-Format-Version", "2");
         }
-        try (okhttp3.Response resp = HttpClients.youtube().newCall(rb.build()).execute()) {
+        try (okhttp3.Response resp = newResolveCall(rb.build()).execute()) {
             String body = resp.body() == null ? "" : resp.body().string();
             if (resp.code() >= 400) throw new Exception("HTTP " + resp.code() + ": " + body);
             return body;
@@ -209,6 +250,7 @@ public class YoutubeApi {
      * here — the original does not send it on this path, and the
      * live verification (2026-11-28) used exactly these headers. */
     private String fetchVisionos(String postJson, String visitor) throws Exception {
+        checkResolveDeadline(); // v1.0.52
         okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
                 .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
                 .header("User-Agent", VISIONOS_UA)
@@ -218,7 +260,7 @@ public class YoutubeApi {
         if (visitor != null && !visitor.isEmpty()) rb.header("X-Goog-Visitor-Id", visitor);
         rb.post(okhttp3.RequestBody.create(postJson.getBytes("UTF-8"),
                 okhttp3.MediaType.parse("application/json")));
-        try (okhttp3.Response resp = HttpClients.youtube().newCall(rb.build()).execute()) {
+        try (okhttp3.Response resp = newResolveCall(rb.build()).execute()) {
             String body = resp.body() == null ? "" : resp.body().string();
             if (resp.code() >= 400) throw new Exception("HTTP " + resp.code() + ": " + body);
             return body;
@@ -419,6 +461,7 @@ public class YoutubeApi {
     private String fetchSignedIn(String endpoint, JSONObject body, String clientName, String clientVersion) throws Exception {
         Exception lastErr = null;
         for (int attempt = 0; attempt < 2; attempt++) {
+            checkResolveDeadline(); // v1.0.52 (each attempt — a 401-refresh retry must not run past the deadline either)
             YouTubeAuth auth = YouTubeAuth.getInstance();
             boolean oauth = "oauth".equals(auth.sessionSourceName());
             okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
@@ -438,7 +481,7 @@ public class YoutubeApi {
             }
             rb.post(okhttp3.RequestBody.create(body.toString().getBytes("UTF-8"),
                     okhttp3.MediaType.parse("application/json")));
-            try (okhttp3.Response resp = HttpClients.youtube().newCall(rb.build()).execute()) {
+            try (okhttp3.Response resp = newResolveCall(rb.build()).execute()) { // v1.0.52: capped at the resolve deadline
                 int code = resp.code();
                 String sb = resp.body() == null ? "" : resp.body().string();
                 if (code == 401 && oauth && attempt == 0) {
@@ -891,6 +934,19 @@ public class YoutubeApi {
         return resolve(videoId, false);
     }
 
+    /** v1.0.52: HARD 25 s deadline for one resolve (see
+     * RESOLVE_DEADLINE_MS) — set here, cleared in a finally, so
+     * the ladder can never hang the caller past ~25 s however dead
+     * the network is. */
+    public JSONObject resolve(String videoId, boolean fullLadder) throws Exception {
+        resolveDeadlineMs = System.currentTimeMillis() + RESOLVE_DEADLINE_MS;
+        try {
+            return resolveInner(videoId, fullLadder);
+        } finally {
+            resolveDeadlineMs = 0;
+        }
+    }
+
     /**
      * Resolve a videoId to playable candidates.
      * Returns JSONObject: {id, title, durationMs, candidates:[{url, kind, proxied}]}
@@ -920,7 +976,7 @@ public class YoutubeApi {
      * find itag 18 (the quiet path returns a single VISIONOS HLS
      * candidate and has no progressive entry to force).
      */
-    public JSONObject resolve(String videoId, boolean fullLadder) throws Exception {
+    private JSONObject resolveInner(String videoId, boolean fullLadder) throws Exception {
         synchronized (resolveAttempts) {
             while (resolveAttempts.length() > 0) resolveAttempts.remove(0);
         }

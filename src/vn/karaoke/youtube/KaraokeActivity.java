@@ -60,6 +60,15 @@ public class KaraokeActivity extends Activity {
      * sets a flag; the activity picks it up on its 2 s poll / onResume. */
     public static void requestSignIn() { signInRequested = true; }
 
+    // v1.0.52: update banner — a small native bar on the TV home
+    // screen while a real update downloads/installs ("Đang tải bản
+    // cập nhật…"). UpdateChecker sets the text (static flag, any
+    // thread); the activity applies it on its 2 s poll and onResume,
+    // so no cross-thread View touch ever happens. Null = hidden.
+    private static volatile String updateBannerText = null;
+    public static void showUpdateBanner(String text) { updateBannerText = text; }
+    public static void hideUpdateBanner() { updateBannerText = null; }
+
     // v1.0.13: in-activity QR card (Gathin original qrCard) — visible on the
     // TV screen itself, no permission needed. Pinggy URL only; hidden while
     // the tunnel is down/reconnecting. Polled every 2 s via stageHandler.
@@ -82,6 +91,10 @@ public class KaraokeActivity extends Activity {
         @Override public void run() {
             try { refreshQrCard(); }
             catch (Throwable t) { StartupLog.log(KaraokeActivity.this, "QR man hinh LOI: " + t); }
+            // v1.0.52: apply a pending update banner (set by
+            // UpdateChecker from any thread).
+            try { applyUpdateBanner(); }
+            catch (Throwable ignored) { }
             // v1.0.36: the panel asked for sign-in — open the sign-in
             // WebView on the TV (checked here + in onResume, so it also
             // fires if the app was in the background when asked).
@@ -247,6 +260,20 @@ public class KaraokeActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // v1.0.13: QR card inside the Activity (Gathin qrCard) — added after
         // the WebView so it sits on top; small corner card, no permission.
+        // v1.0.52: update banner — a small top-center bar shown while a
+        // real update downloads/installs (see applyUpdateBanner()).
+        updateBanner = new TextView(this);
+        updateBanner.setTextSize(20);
+        updateBanner.setTextColor(0xFFFFFFFF);
+        updateBanner.setBackgroundColor(0xCC1C1C22);
+        updateBanner.setPadding(dp(24), dp(14), dp(24), dp(14));
+        updateBanner.setGravity(Gravity.CENTER);
+        updateBanner.setVisibility(View.GONE);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        blp.topMargin = dp(24);
+        root.addView(updateBanner, blp);
         qrCard = buildQrCard();
         root.addView(qrCard);
         setContentView(root);
@@ -550,6 +577,23 @@ public class KaraokeActivity extends Activity {
     }
 
     private TextView stageStatus;
+    /** v1.0.52: update banner view (created in onCreate). */
+    private TextView updateBanner;
+
+    /** v1.0.52: apply the static update-banner flag to the view.
+     * Main thread only (called from the 2 s poll and onResume). */
+    private void applyUpdateBanner() {
+        try {
+            if (updateBanner == null) return;
+            String t = updateBannerText;
+            if (t == null || t.isEmpty()) {
+                if (updateBanner.getVisibility() != View.GONE) updateBanner.setVisibility(View.GONE);
+                return;
+            }
+            if (!t.equals(updateBanner.getText().toString())) updateBanner.setText(t);
+            if (updateBanner.getVisibility() != View.VISIBLE) updateBanner.setVisibility(View.VISIBLE);
+        } catch (Throwable ignored) { }
+    }
     private boolean stageErrorShown = false;
     private int stageLoadAttempts = 0;
     private int stageErrorRetries = 0;
@@ -750,6 +794,9 @@ public class KaraokeActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         isForeground = true; // v1.0.21
+        // v1.0.52: apply a pending update banner at once (the update
+        // flow brought the activity forward for exactly this).
+        try { applyUpdateBanner(); } catch (Throwable ignored) { }
         // v1.0.36: the panel asked for sign-in while the app was in the background.
         if (signInRequested) { signInRequested = false; showSignIn(); }
         // v1.0.25: app-open clears a previous Back-dismiss — the activity
