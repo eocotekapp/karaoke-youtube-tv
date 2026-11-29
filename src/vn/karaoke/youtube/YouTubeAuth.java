@@ -32,6 +32,19 @@ import org.json.JSONObject;
 /**
  * v1.0.36: YouTube sign-in with the USER'S OWN account session.
  *
+ * v1.0.61 adds a THIRD session source: the OAuth device flow (RFC
+ * 8628) with the user's OWN "TV and Limited Input devices" client —
+ * no redirect URI, no setup per TV: any new TV signs in by showing
+ * a code the user types at google.com/device. The device/code step
+ * goes direct to Google (no secret needed); the token exchange and
+ * refreshes go through the user's OWN Cloudflare Worker
+ * (karaoke-auth), which holds the client secret as an encrypted
+ * Worker secret and adds it server-side — Google REQUIRES the
+ * secret at the token endpoint for this client type (proven live
+ * 2026-11-29). The app NEVER contains, sends or stores any secret.
+ * Tokens land in the same encrypted store as the web flow, flagged
+ * device=true so refreshes use the Worker.
+ *
  * v1.0.43 adds a SECOND session source: OAuth with the user's OWN
  * Google Cloud client (his own client_id/secret, entered at runtime
  * in the panel — never in source, never in the APK, never logged).
@@ -61,8 +74,13 @@ import org.json.JSONObject;
  * NEVER use/scrape/copy/hard-code/probe/embed any other app's OAuth
  * client_id/client_secret (incl. YouTube TV's / SmartTube's). NEVER call
  * the OAuth device-code or token endpoints with anyone else's client.
- * NEVER use the device-code flow. The ONLY credentials here are the
- * user's own session (cookies, or his own Cloud client's tokens).
+ * v1.0.61: the device-code flow IS allowed now — but ONLY with the
+ * user's OWN Google Cloud "TV and Limited Input devices" client
+ * (public client ID baked into the APK, NO secret in the app, ever),
+ * ONLY against google.com/device, NEVER youtube.com/activate, NEVER
+ * Lounge / "Link with TV code". The ONLY credentials here are the
+ * user's own session (cookies, his own Cloud client's tokens, or a
+ * device-flow grant from his own TV client).
  *
  * Session source is pluggable: {@link SessionSource} is the seam — the
  * cookie session (v1.0.36) and the OAuth session (v1.0.43) are the two
@@ -102,6 +120,20 @@ public class YouTubeAuth {
     private static final String OAUTH_SCOPE = "openid email https://www.googleapis.com/auth/youtube.readonly";
     /** Refresh when the access token has less than this left. */
     private static final long REFRESH_MARGIN_MS = 60 * 1000;
+
+    // ---------- v1.0.61: OAuth device flow (TV client, RFC 8628) ----------
+    // The user's OWN Google Cloud "TV and Limited Input devices"
+    // client ID ("Karaoke YouTube TV Device", same project
+    // karaoke-youtube-516204). A client ID is PUBLIC (it travels in
+    // the auth URL on every sign-in). Google REQUIRES the client
+    // secret at the token endpoint for this client type, so the
+    // secret lives ONLY in the user's Cloudflare Worker
+    // (karaoke-auth, encrypted Worker secret) — NEVER in this file,
+    // NEVER in the APK, NEVER sent from the app. The device/code
+    // step goes direct to Google (no secret needed); the exchange
+    // and refreshes go through the Worker (see DeviceAuth).
+    private static final String DEVICE_CLIENT_ID =
+            "356196218257-ibrhnp7e1c93l641g6g0um3h0ncdrgdr.apps.googleusercontent.com";
 
     /** Pluggable session source. Cookie session (v1.0.36) and OAuth
      * session (v1.0.43) implement it; only one is active at a time. */
@@ -153,11 +185,20 @@ public class YouTubeAuth {
         private final String refreshToken;
         private final long expiryMs;
         private final String email;
+        /** v1.0.61: true when the tokens came from the device flow —
+         * refreshes then go through the Cloudflare Worker (which
+         * holds the secret server-side) instead of the Web client
+         * (id + secret) as in the web flow. */
+        private final boolean device;
         OAuthSession(String accessToken, String refreshToken, long expiryMs, String email) {
+            this(accessToken, refreshToken, expiryMs, email, false);
+        }
+        OAuthSession(String accessToken, String refreshToken, long expiryMs, String email, boolean device) {
             this.accessToken = accessToken;
             this.refreshToken = refreshToken;
             this.expiryMs = expiryMs;
             this.email = email == null ? "" : email;
+            this.device = device;
         }
         @Override public String name() { return "oauth"; }
         @Override public boolean isSignedIn() {
@@ -172,6 +213,7 @@ public class YouTubeAuth {
         String refreshToken() { return refreshToken; }
         long expiryMs() { return expiryMs; }
         String email() { return email; }
+        boolean device() { return device; }
     }
 
     private static volatile YouTubeAuth instance;
@@ -186,6 +228,13 @@ public class YouTubeAuth {
     // v1.0.43: set when a refresh fails with invalid_grant (revoked /
     // expired) so the panel can say "Hết hạn — đăng nhập lại".
     private volatile boolean authExpired = false;
+
+    // v1.0.61: in-flight device flow (memory only — the device_code
+    // NEVER leaves the box and is NEVER persisted; the panel only
+    // ever sees the user_code + verification URL).
+    private volatile String deviceCode = "";
+    private volatile long deviceCodeExpiryMs = 0;
+    private volatile int deviceIntervalSec = 5;
 
     // v1.0.36: Premium probe (instrument only — NEVER gates playback).
     // Set by YoutubeApi.resolveSignedIn() from the signed-in player
@@ -337,6 +386,102 @@ public class YouTubeAuth {
         }
     }
 
+    /** v1.0.61: is the baked-in TV client ID present? */
+    public boolean hasDeviceClient() {
+        return DEVICE_CLIENT_ID != null && !DEVICE_CLIENT_ID.isEmpty();
+    }
+
+    /** v1.0.61: start a device flow — POST device/code with the
+     * baked-in TV client ID (no secret). Returns the parsed grant
+     * (user_code, verification_url, verification_url_complete,
+     * expires_in, interval) or null when Google refuses. The
+     * device_code stays in memory only — it is NEVER in the returned
+     * object and NEVER sent to the panel. */
+    public synchronized JSONObject startDeviceFlow() {
+        if (!hasDeviceClient()) return null;
+        try {
+            JSONObject r = postForm(DeviceAuth.DEVICE_CODE_URL,
+                    DeviceAuth.codeRequestBody(DEVICE_CLIENT_ID, OAUTH_SCOPE));
+            DeviceAuth.CodeGrant g = DeviceAuth.parseCodeResponse(r);
+            if (g == null) {
+                StartupLog.log("Dang nhap: lay ma TV LOI"
+                        + (r != null && r.has("error") ? " (" + r.optString("error") + ")" : ""));
+                return null;
+            }
+            deviceCode = g.deviceCode;
+            deviceCodeExpiryMs = System.currentTimeMillis() + g.expiresIn * 1000;
+            deviceIntervalSec = (int) g.interval;
+            JSONObject o = new JSONObject();
+            o.put("user_code", g.userCode);
+            o.put("verification_url", g.verificationUrl);
+            o.put("verification_url_complete", g.verificationUrlComplete);
+            o.put("expires_in", g.expiresIn);
+            o.put("interval", g.interval);
+            StartupLog.log("Dang nhap: da lay ma TV");
+            return o;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** v1.0.61: poll the in-flight device flow once. Returns a status
+     * object {status: pending|authorized|denied|expired|error|none,
+     * interval?, account?, error?}. The poll goes to the Cloudflare
+     * Worker (/exchange), which adds the client secret server-side
+     * and passes Google's token JSON back unchanged — the app never
+     * touches Google's token endpoint for a device grant and never
+     * holds a secret. On authorized it stores the tokens through the
+     * same encrypted path as the web flow (device=true, so later
+     * refreshes go through the Worker) and activates the OAuth
+     * session. A null reply (network blip) is "pending" — the panel
+     * keeps polling. */
+    public synchronized JSONObject pollDeviceFlow() {
+        JSONObject o = new JSONObject();
+        try {
+            if (deviceCode == null || deviceCode.isEmpty()) {
+                o.put("status", "none");
+                return o;
+            }
+            if (System.currentTimeMillis() > deviceCodeExpiryMs) {
+                deviceCode = "";
+                o.put("status", "expired");
+                return o;
+            }
+            JSONObject r = postJson(DeviceAuth.WORKER_EXCHANGE_URL,
+                    DeviceAuth.exchangeRequestBody(deviceCode));
+            String st = DeviceAuth.pollStatus(r);
+            if ("slow_down".equals(st)) {
+                deviceIntervalSec += 5;
+                st = "pending";
+            }
+            if ("authorized".equals(st)) {
+                String access = r.optString("access_token", "");
+                String refresh = r.optString("refresh_token", "");
+                long expiresIn = r.optLong("expires_in", 3600);
+                String email = emailFromIdToken(r.optString("id_token", ""));
+                if (email.isEmpty()) email = fetchUserinfoEmail(access);
+                long expiry = System.currentTimeMillis() + Math.max(60, expiresIn) * 1000;
+                storeOAuthTokens(access, refresh, expiry, email, true);
+                session = new OAuthSession(access, refresh, expiry, email, true);
+                authExpired = false;
+                setAccountName(email);
+                deviceCode = "";
+                StartupLog.log("Dang nhap: OK (device, " + email + ")");
+                o.put("status", "authorized");
+                o.put("account", email);
+                return o;
+            }
+            if ("pending".equals(st)) o.put("interval", deviceIntervalSec);
+            if ("error".equals(st) && r != null) o.put("error", r.optString("error", ""));
+            if ("denied".equals(st) || "expired".equals(st)) deviceCode = "";
+            o.put("status", st);
+            return o;
+        } catch (Exception e) {
+            try { o.put("status", "error"); } catch (Exception ignored) { }
+            return o;
+        }
+    }
+
     /** v1.0.43: a fresh access token for "Authorization: Bearer".
      * Refreshes when less than 60 s is left. Null when no OAuth
      * session or the refresh failed (the caller then proceeds without
@@ -369,21 +514,42 @@ public class YouTubeAuth {
         if (!(s instanceof OAuthSession)) return false;
         OAuthSession o = (OAuthSession) s;
         String refresh = o.refreshToken();
-        String cid = oauthClientId;
-        String csec = oauthClientSecret;
-        if (refresh == null || refresh.isEmpty() || cid == null || cid.isEmpty()
-                || csec == null || csec.isEmpty()) {
-            clearOAuthSession();
-            authExpired = true;
-            StartupLog.log("Dang nhap: phien het han — can dang nhap lai");
-            return false;
-        }
+        // v1.0.61: a device session refreshes through the Cloudflare
+        // Worker (JSON {"refresh_token": ...} — the Worker adds the
+        // secret server-side); a web session refreshes with the
+        // user's own Web client (id + secret) as before.
+        final boolean device = o.device();
+        String body;
         try {
-            String body = "grant_type=refresh_token"
-                    + "&refresh_token=" + URLEncoder.encode(refresh, "UTF-8")
-                    + "&client_id=" + URLEncoder.encode(cid, "UTF-8")
-                    + "&client_secret=" + URLEncoder.encode(csec, "UTF-8");
-            JSONObject r = postForm(OAUTH_TOKEN_URL, body);
+            if (device) {
+                if (refresh == null || refresh.isEmpty() || !hasDeviceClient()) {
+                    clearOAuthSession();
+                    authExpired = true;
+                    StartupLog.log("Dang nhap: phien het han — can dang nhap lai");
+                    return false;
+                }
+                body = DeviceAuth.refreshRequestBody(refresh);
+            } else {
+                String cid = oauthClientId;
+                String csec = oauthClientSecret;
+                if (refresh == null || refresh.isEmpty() || cid == null || cid.isEmpty()
+                        || csec == null || csec.isEmpty()) {
+                    clearOAuthSession();
+                    authExpired = true;
+                    StartupLog.log("Dang nhap: phien het han — can dang nhap lai");
+                    return false;
+                }
+                body = "grant_type=refresh_token"
+                        + "&refresh_token=" + URLEncoder.encode(refresh, "UTF-8")
+                        + "&client_id=" + URLEncoder.encode(cid, "UTF-8")
+                        + "&client_secret=" + URLEncoder.encode(csec, "UTF-8");
+            }
+            // v1.0.61: device sessions refresh via the Cloudflare
+            // Worker (JSON); web sessions refresh at Google's token
+            // endpoint (form) as before.
+            JSONObject r = device
+                    ? postJson(DeviceAuth.WORKER_REFRESH_URL, body)
+                    : postForm(OAUTH_TOKEN_URL, body);
             if (r == null) return false; // network error — keep the old session, retry later
             String access = r.optString("access_token", "");
             if (access.isEmpty()) {
@@ -405,8 +571,8 @@ public class YouTubeAuth {
             if (newRefresh.isEmpty()) newRefresh = refresh;
             long expiresIn = r.optLong("expires_in", 3600);
             long expiry = System.currentTimeMillis() + Math.max(60, expiresIn) * 1000;
-            storeOAuthTokens(access, newRefresh, expiry, o.email());
-            session = new OAuthSession(access, newRefresh, expiry, o.email());
+            storeOAuthTokens(access, newRefresh, expiry, o.email(), device);
+            session = new OAuthSession(access, newRefresh, expiry, o.email(), device);
             StartupLog.log("Dang nhap: refresh token OK");
             return true;
         } catch (Exception e) {
@@ -438,6 +604,43 @@ public class YouTubeAuth {
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            byte[] b = body.getBytes("UTF-8");
+            c.setFixedLengthStreamingMode(b.length);
+            OutputStream os = c.getOutputStream();
+            os.write(b); os.flush(); os.close();
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (in == null) return null;
+            BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            r.close();
+            return new JSONObject(sb.toString());
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Exception ignored) { }
+        }
+    }
+
+    /** v1.0.61: POST a JSON body and parse the JSON reply — the
+     * Cloudflare Worker (karaoke-auth) takes JSON
+     * {"device_code": ...} / {"refresh_token": ...} and passes
+     * Google's token JSON back unchanged. Returns the parsed object
+     * even on HTTP errors (the Worker passes Google's {"error": ...}
+     * through); null only on network/parse failure. Never logs the
+     * body (it carries codes/tokens). */
+    private JSONObject postJson(String urlStr, String body) {
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL(urlStr);
+            c = (HttpURLConnection) url.openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
             byte[] b = body.getBytes("UTF-8");
             c.setFixedLengthStreamingMode(b.length);
             OutputStream os = c.getOutputStream();
@@ -499,8 +702,13 @@ public class YouTubeAuth {
     }
 
     /** v1.0.43: store OAuth tokens encrypted (same Keystore helper as
-     * the cookies). Returns false when the blob could NOT be stored. */
+     * the cookies). Returns false when the blob could NOT be stored.
+     * v1.0.61: the device flag is persisted too, so a device session
+     * still refreshes with the TV client after a restart. */
     private boolean storeOAuthTokens(String access, String refresh, long expiry, String email) {
+        return storeOAuthTokens(access, refresh, expiry, email, false);
+    }
+    private boolean storeOAuthTokens(String access, String refresh, long expiry, String email, boolean device) {
         if (appCtx == null) return false;
         if (Build.VERSION.SDK_INT < 23) return false;
         try {
@@ -509,6 +717,7 @@ public class YouTubeAuth {
             o.put("refresh_token", refresh);
             o.put("expiry", expiry);
             o.put("email", email == null ? "" : email);
+            o.put("device", device);
             String blob = encrypt(o.toString());
             if (blob == null) return false;
             appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -647,6 +856,7 @@ public class YouTubeAuth {
         session = null;
         accountName = "";
         authExpired = false;
+        deviceCode = ""; // v1.0.61: drop any in-flight device flow too
         probePremiumLikely = false;
         probeSummary = "";
         probeVideoId = "";
@@ -759,7 +969,8 @@ public class YouTubeAuth {
                                 o.optString("access_token", ""),
                                 o.optString("refresh_token", ""),
                                 o.optLong("expiry", 0),
-                                o.optString("email", ""));
+                                o.optString("email", ""),
+                                o.optBoolean("device", false));
                         if (cand.isSignedIn()) {
                             session = cand;
                             if (!cand.email().isEmpty()) accountName = cand.email();

@@ -54,6 +54,15 @@ import java.util.concurrent.Executors;
  * anywhere: the user signs in on Google's own page in his phone's
  * real browser, never in the panel, never on the TV.
  * The v1.0.36 TV-WebView sign-in (/api/auth/start) is NOT restored.
+ * v1.0.61: /api/auth/device/* — OAuth device flow (RFC 8628) with
+ * the user's OWN "TV and Limited Input devices" client (see
+ * YouTubeAuth): POST /api/auth/device/start (user_code +
+ * verification URL; the device_code NEVER leaves the box) and GET
+ * /api/auth/device/status (poll until authorized/denied/expired).
+ * No redirect URI, no secret on the device (the client secret lives
+ * only in the user's Cloudflare Worker karaoke-auth), no per-TV
+ * setup — any new TV signs in by typing the code at google.com/device. Both endpoints
+ * stay open like /api/auth/url.
  * v1.0.46: POST /api/update/upload — direct APK upload over the
  * Pinggy tunnel (multipart field "apk" or raw octet-stream body,
  * max 50 MB). The file is validated (real APK, package
@@ -73,7 +82,8 @@ import java.util.concurrent.Executors;
  * (POST), /api/auth/signout, /api/pinggy/token (POST),
  * /api/pinggy, /api/overlay, /api/update, /api/update/check,
  * /api/update/upload, /api/fix, /api/quality (POST). Read-only
- * /api/state, /api/update/status, /api/auth/url and the Google
+ * /api/state, /api/update/status, /api/auth/url,
+ * /api/auth/device/start, /api/auth/device/status and the Google
  * /api/auth/callback stay open. NEW: /api/quality (GET/POST —
  * the "Chất lượng video" setting, default 1080p60) and
  * /api/admin/login. /api/state also gains the REAL playback
@@ -830,6 +840,51 @@ public class RemoteServer {
                 if (!requireAdmin(headers, out)) return;
                 YouTubeAuth.getInstance().signOut();
                 sendJson(out, new JSONObject().put("ok", true).put("message", "Đã đăng xuất tài khoản YouTube"));
+                return;
+            }
+            case "/api/auth/device/start": {
+                // v1.0.61: OAuth device flow (RFC 8628) with the user's
+                // OWN "TV and Limited Input devices" client (public
+                // client ID baked into the APK; the secret lives only
+                // in the user's Cloudflare Worker, never on the device).
+                // POST -> {ok:true, user_code, verification_url,
+                // verification_url_complete, expires_in, interval}.
+                // The device_code NEVER leaves the box — it is NOT in
+                // any response. Open endpoint (sign-in initiation,
+                // like /api/auth/url).
+                if (!"POST".equalsIgnoreCase(method)) {
+                    sendJson(out, new JSONObject().put("ok", false).put("message", "POST only"));
+                    return;
+                }
+                JSONObject d = YouTubeAuth.getInstance().startDeviceFlow();
+                JSONObject o = new JSONObject();
+                if (d == null) {
+                    o.put("ok", false).put("message", "Không lấy được mã TV — thử lại");
+                } else {
+                    o.put("ok", true);
+                    o.put("user_code", d.optString("user_code", ""));
+                    o.put("verification_url", d.optString("verification_url", ""));
+                    o.put("verification_url_complete", d.optString("verification_url_complete", ""));
+                    o.put("expires_in", d.optLong("expires_in", 1800));
+                    o.put("interval", d.optLong("interval", 5));
+                    StartupLog.log(ctx, "Dang nhap: bat dau device flow");
+                }
+                sendJson(out, o);
+                return;
+            }
+            case "/api/auth/device/status": {
+                // v1.0.61: poll the device flow — GET -> {status:
+                // pending|authorized|denied|expired|error|none,
+                // interval?, account?, error?}. The panel polls at
+                // Google's interval until a terminal state. Open
+                // endpoint.
+                JSONObject d = YouTubeAuth.getInstance().pollDeviceFlow();
+                JSONObject o = new JSONObject();
+                o.put("status", d.optString("status", "error"));
+                if (d.has("interval")) o.put("interval", d.optLong("interval", 5));
+                if (d.has("account")) o.put("account", d.optString("account", ""));
+                if (d.has("error")) o.put("error", d.optString("error", ""));
+                sendJson(out, o);
                 return;
             }
             case "/api/admin/login": {
@@ -1754,8 +1809,8 @@ private static final String PAGE =
         " id=\"pgUrl\"></span></div><h2>Tài khoản YouTube</h2><div class=\"sysrow\"><span class=\"lbl\">Trạng thái</span><span class=\"url\" id=\"authStatus\"></span></div><div" +
         " class=\"sysrow\"><span class=\"lbl\">Client OAuth</span><input type=\"password\" id=\"authClientId\" placeholder=\"Client ID\" autocomplete=\"off\" autocapitalize=\"off\"" +
         " spellcheck=\"false\"><input type=\"password\" id=\"authClientSecret\" placeholder=\"Client secret\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\"><button" +
-        " id=\"authSecretSave\">Lưu</button></div><div class=\"sysrow\"><span class=\"lbl\"></span><button id=\"authLogin\">Đăng nhập bằng Google</button><button id=\"authLogout\">Đăng" +
-        " xuất</button></div><h2>Pinggy Pro</h2><div class=\"sysrow\"><span class=\"lbl\">Token Pro</span><input type=\"password\" id=\"pgToken\" placeholder=\"Dán token Pro vào đây\"" +
+        " id=\"authSecretSave\">Lưu</button></div><div class=\"sysrow\"><span class=\"lbl\"></span><button id=\"authLogin\">Đăng nhập bằng Google</button><button id=\"authDeviceLogin\">Đăng nhập bằng mã TV</button><button id=\"authLogout\">Đăng" +
+        " xuất</button></div><div class=\"sysrow\" id=\"deviceRow\" style=\"display:none\"><span class=\"lbl\">Mã TV</span><span class=\"url\" id=\"deviceCode\" style=\"font-size:30px;letter-spacing:5px;font-weight:700\"></span><button id=\"deviceOpen\" style=\"display:none\">Mở google.com/device</button></div><div class=\"sysrow\" id=\"deviceStatusRow\" style=\"display:none\"><span class=\"lbl\"></span><span class=\"url\" id=\"deviceStatus\"></span></div><h2>Pinggy Pro</h2><div class=\"sysrow\"><span class=\"lbl\">Token Pro</span><input type=\"password\" id=\"pgToken\" placeholder=\"Dán token Pro vào đây\"" +
         " autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\"><button id=\"pgTokenSave\">Lưu</button><button id=\"pgTokenClear\">Xóa token</button></div><div" +
         " class=\"sysrow\"><span class=\"lbl\">Trạng thái</span><span class=\"url\" id=\"pgProStatus\"></span></div><h2>Cloudflare WARP (đổi IP YouTube)</h2><div class=\"sysrow\"><span" +
         " class=\"lbl\">Trạng thái</span><span class=\"url\" id=\"warpStatus\"></span></div><div class=\"sysrow\"><span class=\"lbl\">WARP</span><button id=\"warpToggle\">Bật" +
@@ -1967,7 +2022,7 @@ private static final String PAGE =
         " được'));$('authClientId').value='';$('authClientSecret').value='';authStatus()})};$('authLogin').onclick=function(){var" +
         " w=null;try{w=window.open('about:blank','_blank')}catch(e){w=null}fetch('/api/auth/url').then(function(r){return" +
         " r.json()}).then(function(s){if(s&&s.ok&&s.url){if(w&&!w.closed){w.location=s.url}else{location.href=s.url}}else{if(w)try{w.close()}catch(e){}toast(s&&s.message?s.message:'Chưa" +
-        " nhập Client ID/secret')}}).catch(function(){if(w)try{w.close()}catch(e){}toast('Mất kết nối tới thiết bị.')})};$('authLogout').onclick=function(){if(!confirm('Đăng xuất tài khoản" +
+        " nhập Client ID/secret')}}).catch(function(){if(w)try{w.close()}catch(e){}toast('Mất kết nối tới thiết bị.')})};/* v1.0.61: dang nhap YouTube bang ma TV (device flow, RFC 8628) — khong can Client ID/secret, khong can redirect URI: box hien ma, user nhap ma tai google.com/device, panel tu poll cho toi khi Google bao da duyet. */var devicePollT=null,deviceUrl='';function deviceStopPoll(){if(devicePollT){clearTimeout(devicePollT);devicePollT=null}}function devicePollOnce(iv){devicePollT=setTimeout(function(){fetch('/api/auth/device/status').then(function(r){return r.json()}).then(function(st){if(!st||!st.status){devicePollOnce(iv);return}if(st.status==='pending'){devicePollOnce(Math.max(5,parseInt(st.interval||iv/1000,10))*1000);return}devicePollT=null;if(st.status==='authorized'){$('deviceStatus').textContent='Đã đăng nhập · '+(st.account||'');toast('Đã đăng nhập YouTube');authStatus();setTimeout(function(){$('deviceRow').style.display='none';$('deviceStatusRow').style.display='none'},4000)}else if(st.status==='denied'){$('deviceStatus').textContent='Đã từ chối trên trang Google — bấm lại để lấy mã mới.'}else if(st.status==='expired'){$('deviceStatus').textContent='Mã đã hết hạn — bấm lại để lấy mã mới.'}else{$('deviceStatus').textContent='Lỗi đăng nhập — bấm lại để lấy mã mới.'}}).catch(function(){devicePollOnce(iv)})},iv)}$('authDeviceLogin').onclick=function(){var w=null;try{w=window.open('about:blank','_blank')}catch(e){w=null}deviceStopPoll();post('/api/auth/device/start',{}).then(function(s){if(!(s&&s.ok&&s.user_code)){if(w)try{w.close()}catch(e){}toast(s&&s.message?s.message:'Không lấy được mã TV');return}deviceUrl=s.verification_url_complete||s.verification_url||'https://www.google.com/device';$('deviceCode').textContent=s.user_code;$('deviceRow').style.display='';$('deviceStatusRow').style.display='';$('deviceStatus').textContent='Nhập mã này trên trang Google vừa mở, rồi chờ…';if(w&&!w.closed){w.location=deviceUrl}else{$('deviceOpen').style.display=''}devicePollOnce(Math.max(5,parseInt(s.interval||5,10))*1000)}).catch(function(){if(w)try{w.close()}catch(e){}toast('Mất kết nối tới thiết bị.')})};$('deviceOpen').onclick=function(){if(deviceUrl){var w2=null;try{w2=window.open(deviceUrl,'_blank')}catch(e){w2=null}if(!w2)location.href=deviceUrl}};$('authLogout').onclick=function(){if(!confirm('Đăng xuất tài khoản" +
         " YouTube?'))return;postAdmin('/api/auth/signout',{}).then(function(s){toast(s&&s.message?s.message:'Đã đăng xuất');authStatus()})}; /* v1.0.48: admin login + quality setting. */" +
         " $('adminLoginBtn').onclick=function(){var p=$('adminPass').value;if(!p){toast('Nhập mật" +
         " khẩu');return}post('/api/admin/login',{password:p}).then(function(s){if(s&&s.ok&&s.token){try{sessionStorage.setItem('adminToken',s.token)}catch(e){}$('adminPass').value='';unlock" +
