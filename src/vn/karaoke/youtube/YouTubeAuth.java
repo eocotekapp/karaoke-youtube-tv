@@ -8,7 +8,15 @@ import android.os.Looper;
 import android.util.Base64;
 import android.webkit.CookieManager;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -19,10 +27,28 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
+import org.json.JSONObject;
+
 /**
  * v1.0.36: YouTube sign-in with the USER'S OWN account session.
  *
- * How it works (no OAuth, no other app's credentials — ever):
+ * v1.0.43 adds a SECOND session source: OAuth with the user's OWN
+ * Google Cloud client (his own client_id/secret, entered at runtime
+ * in the panel — never in source, never in the APK, never logged).
+ * The user signs in on Google's own page in his phone's REAL browser
+ * (panel "Đăng nhập bằng Google" -> GET /api/auth/url -> Google ->
+ * redirect to /api/auth/callback on the box, which exchanges the code
+ * for tokens). The app never sees the password or 2FA, and NO password
+ * form exists anywhere in the panel (a password typed into the
+ * unauthenticated panel would cross the Pinggy edge in plaintext —
+ * rejected in the v1.0.43 research). Tokens are stored ENCRYPTED
+ * (AndroidKeyStore AES/GCM, same helper as the cookies) and used as
+ * "Authorization: Bearer" on the signed-in WEB/TVHTML5 player calls
+ * only (YoutubeApi.fetchSignedIn). Bearer is NEVER sent on the
+ * ANDROID client (it rejects Bearer 400) and NEVER with any other
+ * app's client (YouTube TV / SmartTube device flow stays banned).
+ *
+ * How it works (v1.0.36, unchanged):
  * the user signs into his own Google/YouTube account on Google's own
  * sign-in page, inside the app's WebView on the TV (KaraokeActivity's
  * sign-in WebView). The app never sees the password or 2FA. After
@@ -34,15 +60,14 @@ import javax.crypto.spec.GCMParameterSpec;
  * HARD RULES (the v1.0.36 SmartTube attempt was blocked for this):
  * NEVER use/scrape/copy/hard-code/probe/embed any other app's OAuth
  * client_id/client_secret (incl. YouTube TV's / SmartTube's). NEVER call
- * the OAuth device-code or token endpoints. NEVER use the device-code
- * flow with anyone else's client. The ONLY credential here is the
- * user's own session cookie, captured from his own sign-in.
+ * the OAuth device-code or token endpoints with anyone else's client.
+ * NEVER use the device-code flow. The ONLY credentials here are the
+ * user's own session (cookies, or his own Cloud client's tokens).
  *
  * Session source is pluggable: {@link SessionSource} is the seam — the
- * cookie session below is the only implementation today; a future
- * own-client device flow (only if the user supplies his OWN
- * client_id/secret) would implement SessionSource and plug in via
- * setSessionSource(). The device flow is NOT implemented here.
+ * cookie session (v1.0.36) and the OAuth session (v1.0.43) are the two
+ * implementations; setSessionSource() swaps them. Only ONE source is
+ * active at a time; OAuth wins when its tokens exist.
  *
  * SAPISIDHASH (verified against yt-dlp's public source,
  * yt_dlp/extractor/youtube/_base.py::_generate_sapisidhash_header,
@@ -51,12 +76,14 @@ import javax.crypto.spec.GCMParameterSpec;
  *   sha1 input = "<unix_ts> <SAPISID> https://www.youtube.com"
  * Sent together with Cookie + "X-Origin: https://www.youtube.com"
  * (+ "X-Goog-AuthUser: 0", "X-Youtube-Bootstrap-Logged-In: true").
- * No "Authorization: Bearer ..." is ever sent — ANDROID player rejects
- * Bearer 400 (research §3), and yt-dlp uses cookies, not OAuth Bearer.
+ * No "Authorization: Bearer ..." is ever sent on the cookie path —
+ * ANDROID player rejects Bearer 400 (research §3), and yt-dlp uses
+ * cookies, not OAuth Bearer.
  *
  * Sign-in signal: the LOGIN_INFO cookie. MeeTube §6: the SAPISIDHASH
  * header requires LOGIN_INFO to be present. Cookie VALUES are never
- * logged — only cookie NAMES.
+ * logged — only cookie NAMES. OAuth token VALUES are never logged
+ * either — only the account email (shown in the panel anyway).
  */
 public class YouTubeAuth {
     private static final String PREFS = "yt_auth";
@@ -65,8 +92,19 @@ public class YouTubeAuth {
     private static final String KEYSTORE_ALIAS = "karaoke_yt_auth";
     private static final String SAPISID_ORIGIN = "https://www.youtube.com";
 
-    /** Pluggable session source. Cookie session now; a future own-client
-     * device flow plugs in here (NOT implemented in v1.0.36). */
+    // ---------- v1.0.43: OAuth (own Cloud client) ----------
+    private static final String KEY_OAUTH_BLOB = "oauth_enc";
+    private static final String KEY_OAUTH_CLIENT = "oauth_client_enc";
+    private static final String OAUTH_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+    private static final String OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+    private static final String OAUTH_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
+    private static final String OAUTH_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
+    private static final String OAUTH_SCOPE = "openid email https://www.googleapis.com/auth/youtube.readonly";
+    /** Refresh when the access token has less than this left. */
+    private static final long REFRESH_MARGIN_MS = 60 * 1000;
+
+    /** Pluggable session source. Cookie session (v1.0.36) and OAuth
+     * session (v1.0.43) implement it; only one is active at a time. */
     public interface SessionSource {
         /** Short name for logs/status, e.g. "cookie". */
         String name();
@@ -104,11 +142,50 @@ public class YouTubeAuth {
         @Override public void signOut() { /* fields are final; the holder drops the reference */ }
     }
 
+    /** v1.0.43: the user's own Google Cloud client OAuth session.
+     * Tokens come from Google's token endpoint (authorization-code
+     * exchange on /api/auth/callback, or a refresh) — never from any
+     * other app's client. All fields final; a refresh swaps in a NEW
+     * OAuthSession. Signed in = a refresh token exists, or an access
+     * token that has not expired yet. */
+    private static class OAuthSession implements SessionSource {
+        private final String accessToken;
+        private final String refreshToken;
+        private final long expiryMs;
+        private final String email;
+        OAuthSession(String accessToken, String refreshToken, long expiryMs, String email) {
+            this.accessToken = accessToken;
+            this.refreshToken = refreshToken;
+            this.expiryMs = expiryMs;
+            this.email = email == null ? "" : email;
+        }
+        @Override public String name() { return "oauth"; }
+        @Override public boolean isSignedIn() {
+            if (refreshToken != null && !refreshToken.isEmpty()) return true;
+            return accessToken != null && !accessToken.isEmpty()
+                    && System.currentTimeMillis() < expiryMs;
+        }
+        @Override public String cookieHeader() { return null; } // Bearer, not cookies
+        @Override public String sapisid() { return null; }
+        @Override public void signOut() { /* holder drops the reference */ }
+        String accessToken() { return accessToken; }
+        String refreshToken() { return refreshToken; }
+        long expiryMs() { return expiryMs; }
+        String email() { return email; }
+    }
+
     private static volatile YouTubeAuth instance;
     private volatile Context appCtx;
     private volatile SessionSource session;
     private volatile boolean loaded = false;
     private volatile String accountName = "";
+    // v1.0.43: the user's own OAuth client (runtime only, encrypted in
+    // prefs — never in source, never in the APK, never logged).
+    private volatile String oauthClientId = "";
+    private volatile String oauthClientSecret = "";
+    // v1.0.43: set when a refresh fails with invalid_grant (revoked /
+    // expired) so the panel can say "Hết hạn — đăng nhập lại".
+    private volatile boolean authExpired = false;
 
     // v1.0.36: Premium probe (instrument only — NEVER gates playback).
     // Set by YoutubeApi.resolveSignedIn() from the signed-in player
@@ -126,12 +203,329 @@ public class YouTubeAuth {
         return instance;
     }
 
-    /** Swap the session source (future own-client device flow). Not used
-     * in v1.0.36 — the cookie session is the only source. */
+    /** Swap the session source. v1.0.43: the OAuth flow sets an
+     * OAuthSession here after the code exchange. */
     public synchronized void setSessionSource(SessionSource s) { session = s; }
     public String sessionSourceName() {
         SessionSource s = session;
         return s == null ? "none" : s.name();
+    }
+
+    /** v1.0.43: account email for the panel status line — the OAuth
+     * email when the OAuth session is active, else the cookie account
+     * name (may be empty). Never a token. */
+    public String authAccount() {
+        SessionSource s = session;
+        if (s instanceof OAuthSession) return ((OAuthSession) s).email();
+        return accountName();
+    }
+
+    /** v1.0.43: true when the OAuth refresh failed (invalid_grant) and
+     * the user must sign in again. Cleared on the next successful
+     * OAuth sign-in. */
+    public boolean isAuthExpired() { return authExpired; }
+
+    /** v1.0.43: is the user's own OAuth client configured (both id and
+     * secret present)? */
+    public boolean hasOAuthClient() {
+        return oauthClientId != null && !oauthClientId.isEmpty()
+                && oauthClientSecret != null && !oauthClientSecret.isEmpty();
+    }
+
+    /** v1.0.43: store the user's own OAuth client (from the panel,
+     * POST /api/auth/secret). Encrypted in prefs, kept in memory.
+     * Empty id clears it. The values are NEVER logged or echoed. */
+    public synchronized void setOAuthClient(String clientId, String clientSecret) {
+        if (clientId == null) clientId = "";
+        if (clientSecret == null) clientSecret = "";
+        clientId = clientId.trim();
+        clientSecret = clientSecret.trim();
+        oauthClientId = clientId;
+        oauthClientSecret = clientSecret;
+        try {
+            if (appCtx != null) {
+                if (clientId.isEmpty()) {
+                    appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                            .edit().remove(KEY_OAUTH_CLIENT).apply();
+                } else {
+                    JSONObject o = new JSONObject();
+                    o.put("client_id", clientId);
+                    o.put("client_secret", clientSecret);
+                    String blob = encrypt(o.toString());
+                    if (blob != null) {
+                        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                .edit().putString(KEY_OAUTH_CLIENT, blob).apply();
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        StartupLog.log("Dang nhap: " + (clientId.isEmpty()
+                ? "da xoa client OAuth" : "da luu client OAuth"));
+    }
+
+    /** v1.0.43: the Google authorization URL for the panel to open in
+     * the user's REAL phone browser. Null when no client is configured.
+     * access_type=offline so Google returns a refresh token;
+     * prompt=consent so a refresh token is returned on every grant
+     * (Google only returns one on the FIRST grant otherwise). */
+    public String buildAuthUrl(String redirectUri, String state) {
+        String cid = oauthClientId;
+        if (cid == null || cid.isEmpty() || redirectUri == null || redirectUri.isEmpty()
+                || state == null || state.isEmpty()) return null;
+        try {
+            return OAUTH_AUTH_URL
+                    + "?client_id=" + URLEncoder.encode(cid, "UTF-8")
+                    + "&redirect_uri=" + URLEncoder.encode(redirectUri, "UTF-8")
+                    + "&response_type=code"
+                    + "&scope=" + URLEncoder.encode(OAUTH_SCOPE, "UTF-8")
+                    + "&access_type=offline&prompt=consent"
+                    + "&include_granted_scopes=true"
+                    + "&state=" + URLEncoder.encode(state, "UTF-8");
+        } catch (Exception e) { return null; }
+    }
+
+    /** v1.0.43: exchange the authorization code for tokens (called by
+     * /api/auth/callback). Stores the tokens encrypted, activates the
+     * OAuth session, and returns true on success. Never logs the code
+     * or any token value — only the HTTP outcome. */
+    public synchronized boolean finishOAuth(String code, String redirectUri) {
+        String cid = oauthClientId;
+        String csec = oauthClientSecret;
+        if (cid == null || cid.isEmpty() || csec == null || csec.isEmpty()
+                || code == null || code.isEmpty() || redirectUri == null || redirectUri.isEmpty()) {
+            StartupLog.log("Dang nhap: doi code LOI (thieu client/code)");
+            return false;
+        }
+        try {
+            String body = "grant_type=authorization_code"
+                    + "&code=" + URLEncoder.encode(code, "UTF-8")
+                    + "&redirect_uri=" + URLEncoder.encode(redirectUri, "UTF-8")
+                    + "&client_id=" + URLEncoder.encode(cid, "UTF-8")
+                    + "&client_secret=" + URLEncoder.encode(csec, "UTF-8");
+            JSONObject r = postForm(OAUTH_TOKEN_URL, body);
+            if (r == null) {
+                StartupLog.log("Dang nhap: doi code LOI (khong doc duoc tra loi)");
+                return false;
+            }
+            String access = r.optString("access_token", "");
+            String refresh = r.optString("refresh_token", "");
+            long expiresIn = r.optLong("expires_in", 3600);
+            if (access.isEmpty()) {
+                StartupLog.log("Dang nhap: doi code LOI (Google khong tra access_token"
+                        + (r.has("error") ? ": " + r.optString("error") : "") + ")");
+                return false;
+            }
+            String email = emailFromIdToken(r.optString("id_token", ""));
+            if (email.isEmpty()) email = fetchUserinfoEmail(access);
+            long expiry = System.currentTimeMillis() + Math.max(60, expiresIn) * 1000;
+            if (!storeOAuthTokens(access, refresh, expiry, email)) {
+                // Keystore unavailable: session works for this process
+                // lifetime only, like the cookie path. Never plaintext.
+                StartupLog.log("Dang nhap: doi code OK (chi trong phien nay — khong luu duoc keystore)");
+            }
+            session = new OAuthSession(access, refresh, expiry, email);
+            authExpired = false;
+            setAccountName(email);
+            StartupLog.log("Dang nhap: doi code OK");
+            StartupLog.log("Dang nhap: OK (oauth, " + email + ")");
+            return true;
+        } catch (Exception e) {
+            String m = e.getMessage();
+            if (m != null && m.length() > 120) m = m.substring(0, 120);
+            StartupLog.log("Dang nhap: doi code LOI: " + m);
+            return false;
+        }
+    }
+
+    /** v1.0.43: a fresh access token for "Authorization: Bearer".
+     * Refreshes when less than 60 s is left. Null when no OAuth
+     * session or the refresh failed (the caller then proceeds without
+     * auth and the anonymous ladder takes over). */
+    public String bearerToken() {
+        SessionSource s = session;
+        if (!(s instanceof OAuthSession)) return null;
+        if (!ensureFreshToken()) return null;
+        SessionSource s2 = session;
+        if (!(s2 instanceof OAuthSession)) return null;
+        return ((OAuthSession) s2).accessToken();
+    }
+
+    /** v1.0.43: refresh the access token when it is about to expire.
+     * No-op (true) when the token still has > 60 s left. */
+    public boolean ensureFreshToken() {
+        SessionSource s = session;
+        if (!(s instanceof OAuthSession)) return false;
+        OAuthSession o = (OAuthSession) s;
+        if (System.currentTimeMillis() < o.expiryMs() - REFRESH_MARGIN_MS) return true;
+        return refreshOAuthToken();
+    }
+
+    /** v1.0.43: force a refresh now (used by ensureFreshToken and by
+     * YoutubeApi's single 401 retry). Returns true when a valid access
+     * token is available afterwards. On invalid_grant the session is
+     * cleared and authExpired is set — the user must sign in again. */
+    public synchronized boolean refreshOAuthToken() {
+        SessionSource s = session;
+        if (!(s instanceof OAuthSession)) return false;
+        OAuthSession o = (OAuthSession) s;
+        String refresh = o.refreshToken();
+        String cid = oauthClientId;
+        String csec = oauthClientSecret;
+        if (refresh == null || refresh.isEmpty() || cid == null || cid.isEmpty()
+                || csec == null || csec.isEmpty()) {
+            clearOAuthSession();
+            authExpired = true;
+            StartupLog.log("Dang nhap: phien het han — can dang nhap lai");
+            return false;
+        }
+        try {
+            String body = "grant_type=refresh_token"
+                    + "&refresh_token=" + URLEncoder.encode(refresh, "UTF-8")
+                    + "&client_id=" + URLEncoder.encode(cid, "UTF-8")
+                    + "&client_secret=" + URLEncoder.encode(csec, "UTF-8");
+            JSONObject r = postForm(OAUTH_TOKEN_URL, body);
+            if (r == null) return false; // network error — keep the old session, retry later
+            String access = r.optString("access_token", "");
+            if (access.isEmpty()) {
+                // invalid_grant (revoked / expired) or bad client: the
+                // session is dead. Other errors keep the old session.
+                String err = r.optString("error", "");
+                if ("invalid_grant".equals(err) || "invalid_client".equals(err)) {
+                    clearOAuthSession();
+                    authExpired = true;
+                    StartupLog.log("Dang nhap: phien het han — can dang nhap lai");
+                } else {
+                    StartupLog.log("Dang nhap: refresh token LOI (" + err + ")");
+                }
+                return false;
+            }
+            // Google may rotate the refresh token; keep the old one when
+            // it does not return a new one.
+            String newRefresh = r.optString("refresh_token", "");
+            if (newRefresh.isEmpty()) newRefresh = refresh;
+            long expiresIn = r.optLong("expires_in", 3600);
+            long expiry = System.currentTimeMillis() + Math.max(60, expiresIn) * 1000;
+            storeOAuthTokens(access, newRefresh, expiry, o.email());
+            session = new OAuthSession(access, newRefresh, expiry, o.email());
+            StartupLog.log("Dang nhap: refresh token OK");
+            return true;
+        } catch (Exception e) {
+            return false; // network error — keep the old session, retry later
+        }
+    }
+
+    /** v1.0.43: drop the OAuth session (in-memory + stored blob) without
+     * touching the client credentials or the cookie blob. */
+    private void clearOAuthSession() {
+        if (session instanceof OAuthSession) session = null;
+        try {
+            if (appCtx != null) appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().remove(KEY_OAUTH_BLOB).apply();
+        } catch (Exception ignored) { }
+    }
+
+    /** v1.0.43: POST a form to a Google endpoint and parse the JSON
+     * reply. Returns the parsed object even on HTTP errors (Google
+     * returns {"error": ...}); null only on network/parse failure.
+     * Never logs the body (it carries tokens). */
+    private JSONObject postForm(String urlStr, String body) {
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL(urlStr);
+            c = (HttpURLConnection) url.openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            byte[] b = body.getBytes("UTF-8");
+            c.setFixedLengthStreamingMode(b.length);
+            OutputStream os = c.getOutputStream();
+            os.write(b); os.flush(); os.close();
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (in == null) return null;
+            BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            r.close();
+            return new JSONObject(sb.toString());
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Exception ignored) { }
+        }
+    }
+
+    /** v1.0.43: the "email" claim from the id_token payload (JWT — the
+     * signature is NOT verified here; the token came from Google's
+     * token endpoint over HTTPS and the email is display-only). */
+    private String emailFromIdToken(String idToken) {
+        try {
+            if (idToken == null || idToken.isEmpty()) return "";
+            String[] parts = idToken.split("\\.");
+            if (parts.length < 2) return "";
+            byte[] raw = Base64.decode(parts[1], Base64.URL_SAFE);
+            JSONObject payload = new JSONObject(new String(raw, "UTF-8"));
+            return payload.optString("email", "");
+        } catch (Exception e) { return ""; }
+    }
+
+    /** v1.0.43: fallback for the account email when the id_token has
+     * none — the OpenID userinfo endpoint with the fresh access token. */
+    private String fetchUserinfoEmail(String accessToken) {
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL(OAUTH_USERINFO_URL);
+            c = (HttpURLConnection) url.openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("Authorization", "Bearer " + accessToken);
+            int code = c.getResponseCode();
+            if (code >= 400) return "";
+            InputStream in = c.getInputStream();
+            if (in == null) return "";
+            BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            r.close();
+            return new JSONObject(sb.toString()).optString("email", "");
+        } catch (Exception e) { return ""; }
+        finally {
+            if (c != null) try { c.disconnect(); } catch (Exception ignored) { }
+        }
+    }
+
+    /** v1.0.43: store OAuth tokens encrypted (same Keystore helper as
+     * the cookies). Returns false when the blob could NOT be stored. */
+    private boolean storeOAuthTokens(String access, String refresh, long expiry, String email) {
+        if (appCtx == null) return false;
+        if (Build.VERSION.SDK_INT < 23) return false;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("access_token", access);
+            o.put("refresh_token", refresh);
+            o.put("expiry", expiry);
+            o.put("email", email == null ? "" : email);
+            String blob = encrypt(o.toString());
+            if (blob == null) return false;
+            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_OAUTH_BLOB, blob).apply();
+            return true;
+        } catch (Exception e) {
+            StartupLog.log("YouTubeAuth luu oauth LOI: " + e);
+            return false;
+        }
+    }
+
+    /** v1.0.43: random CSRF state (32 bytes, base64url, no padding) for
+     * the OAuth flow — generated by RemoteServer per /api/auth/url. */
+    public static String randomState() {
+        byte[] b = new byte[24];
+        new SecureRandom().nextBytes(b);
+        return Base64.encodeToString(b, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
     }
 
     public boolean isSignedIn() {
@@ -236,17 +630,40 @@ public class YouTubeAuth {
     /** Sign out: drop the in-memory session, delete the encrypted blob
      * + account name, and clear the youtube.com cookies from the
      * WebView's CookieManager (main thread — CookieManager requires it).
-     * After this the app behaves EXACTLY like v1.0.35 (anonymous ladder). */
+     * After this the app behaves EXACTLY like v1.0.35 (anonymous ladder).
+     * v1.0.43: also revokes the OAuth refresh token at Google (so the
+     * grant dies server-side) and deletes the stored OAuth tokens.
+     * The OAuth CLIENT credentials are NOT cleared — the user must not
+     * have to re-paste them after a sign-out. */
     public synchronized void signOut() {
+        final SessionSource old = session;
+        final String oldRefresh = (old instanceof OAuthSession)
+                ? ((OAuthSession) old).refreshToken() : null;
         session = null;
         accountName = "";
+        authExpired = false;
         probePremiumLikely = false;
         probeSummary = "";
         probeVideoId = "";
         try {
             if (appCtx != null) appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().remove(KEY_BLOB).remove(KEY_ACCOUNT).apply();
+                    .edit().remove(KEY_BLOB).remove(KEY_OAUTH_BLOB).remove(KEY_ACCOUNT).apply();
         } catch (Exception ignored) { }
+        // v1.0.43: revoke the OAuth grant server-side (best effort, own
+        // thread — never blocks the caller). No token value is logged.
+        if (oldRefresh != null && !oldRefresh.isEmpty()) {
+            final String cid = oauthClientId;
+            final String csec = oauthClientSecret;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        String body = "token=" + URLEncoder.encode(oldRefresh, "UTF-8");
+                        postForm(OAUTH_REVOKE_URL, body);
+                        StartupLog.log("Dang xuat YouTube: da xoa phien oauth");
+                    } catch (Exception ignored) { }
+                }
+            }, "oauth-revoke").start();
+        }
         try {
             new Handler(Looper.getMainLooper()).post(new Runnable() {
                 @Override public void run() {
@@ -310,6 +727,45 @@ public class YouTubeAuth {
         try {
             SharedPreferences p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             accountName = p.getString(KEY_ACCOUNT, "");
+            // v1.0.43: the user's own OAuth client (encrypted, runtime
+            // only — never in source). Loaded first so finishOAuth and
+            // refreshes can use it.
+            String clientBlob = p.getString(KEY_OAUTH_CLIENT, null);
+            if (clientBlob != null && !clientBlob.isEmpty()) {
+                String plain = decrypt(clientBlob);
+                if (plain != null && !plain.isEmpty()) {
+                    try {
+                        JSONObject o = new JSONObject(plain);
+                        oauthClientId = o.optString("client_id", "");
+                        oauthClientSecret = o.optString("client_secret", "");
+                    } catch (Exception ignored) { }
+                }
+            }
+            // v1.0.43: OAuth session first — it wins over the cookie
+            // session when its tokens exist (a refresh token survives
+            // expiry; an access token alone must still be valid).
+            String oauthBlob = p.getString(KEY_OAUTH_BLOB, null);
+            if (oauthBlob != null && !oauthBlob.isEmpty()) {
+                String plain = decrypt(oauthBlob);
+                if (plain != null && !plain.isEmpty()) {
+                    try {
+                        JSONObject o = new JSONObject(plain);
+                        OAuthSession cand = new OAuthSession(
+                                o.optString("access_token", ""),
+                                o.optString("refresh_token", ""),
+                                o.optLong("expiry", 0),
+                                o.optString("email", ""));
+                        if (cand.isSignedIn()) {
+                            session = cand;
+                            if (!cand.email().isEmpty()) accountName = cand.email();
+                            StartupLog.log("YouTubeAuth: khoi phuc phien oauth (" + cand.email() + ")");
+                            return; // OAuth active — the cookie blob stays stored, unused
+                        }
+                    } catch (Exception ignored) { }
+                }
+                StartupLog.log("YouTubeAuth: phien oauth da luu het han — can dang nhap lai");
+                authExpired = true;
+            }
             String blob = p.getString(KEY_BLOB, null);
             if (blob == null || blob.isEmpty()) return;
             String cookies = decrypt(blob);

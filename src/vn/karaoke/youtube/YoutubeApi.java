@@ -20,7 +20,11 @@ import java.util.List;
  * v1.0.36: when the user is signed in (own session cookies — see
  * YouTubeAuth), a signed-in WEB player attempt runs FIRST (TVHTML5
  * second); its usable candidates go in front of the ladder below,
- * and a failure there changes nothing.
+ * and a failure there changes nothing. v1.0.43: the signed-in session
+ * may also be OAuth with the user's OWN Google Cloud client
+ * (YouTubeAuth "oauth" source) — then the same WEB/TVHTML5 calls
+ * carry "Authorization: Bearer" instead of cookies, same order, same
+ * fallback to the anonymous ladder.
  * Fallbacks: oEmbed + Invidious-compatible instances.
  * Clean rewrite from the behaviour spec.
  */
@@ -345,38 +349,60 @@ public class YoutubeApi {
 
     // ================= v1.0.36: signed-in InnerTube (own cookies) =================
 
-    /** POST to youtubei/v1/<endpoint> as a signed-in WEB/TVHTML5 client:
-     * Cookie + SAPISIDHASH + Origin from YouTubeAuth (the user's own
-     * session). Throws "HTTP <code>" on HTTP errors — the caller logs
-     * it and falls through to the next client / the anonymous ladder. */
+    /** POST to youtubei/v1/<endpoint> as a signed-in WEB/TVHTML5 client.
+     * v1.0.36 (cookie session): Cookie + SAPISIDHASH + Origin from
+     * YouTubeAuth (the user's own session). v1.0.43 (OAuth session):
+     * "Authorization: Bearer" (after ensureFreshToken()) instead —
+     * Bearer is used ONLY here, on WEB/TVHTML5, never on ANDROID.
+     * On HTTP 401 with an OAuth session the token is refreshed once
+     * and the call retried once. Throws "HTTP <code>" on HTTP errors —
+     * the caller logs it and falls through to the next client / the
+     * anonymous ladder. */
     private String fetchSignedIn(String endpoint, JSONObject body, String clientName, String clientVersion) throws Exception {
-        URL url = new URL("https://www.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false");
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(20000);
-        c.setRequestProperty("User-Agent", VISIONOS_UA); // Safari UA: WEB returns pre-merged HLS with it (MeeTube §4)
-        c.setRequestProperty("Content-Type", "application/json");
-        c.setRequestProperty("X-YouTube-Client-Name", clientName);
-        c.setRequestProperty("X-YouTube-Client-Version", clientVersion);
-        c.setRequestProperty("Origin", "https://www.youtube.com");
-        if (!visitorData.isEmpty()) c.setRequestProperty("X-Goog-Visitor-Id", visitorData);
-        YouTubeAuth.getInstance().applyAuthHeaders(c);
-        c.setRequestMethod("POST");
-        c.setDoOutput(true);
-        byte[] b = body.toString().getBytes("UTF-8");
-        c.setFixedLengthStreamingMode(b.length);
-        OutputStream os = c.getOutputStream();
-        os.write(b); os.flush(); os.close();
-        int code = c.getResponseCode();
-        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-        if (in == null) throw new Exception("HTTP " + code);
-        BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = r.readLine()) != null) sb.append(line).append('\n');
-        r.close();
-        if (code >= 400) throw new Exception("HTTP " + code);
-        return sb.toString();
+        Exception lastErr = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            YouTubeAuth auth = YouTubeAuth.getInstance();
+            boolean oauth = "oauth".equals(auth.sessionSourceName());
+            URL url = new URL("https://www.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false");
+            HttpURLConnection c = (HttpURLConnection) url.openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent", VISIONOS_UA); // Safari UA: WEB returns pre-merged HLS with it (MeeTube §4)
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("X-YouTube-Client-Name", clientName);
+            c.setRequestProperty("X-YouTube-Client-Version", clientVersion);
+            c.setRequestProperty("Origin", "https://www.youtube.com");
+            if (!visitorData.isEmpty()) c.setRequestProperty("X-Goog-Visitor-Id", visitorData);
+            if (oauth) {
+                String bearer = auth.bearerToken();
+                if (bearer != null && !bearer.isEmpty())
+                    c.setRequestProperty("Authorization", "Bearer " + bearer);
+            } else {
+                auth.applyAuthHeaders(c);
+            }
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            byte[] b = body.toString().getBytes("UTF-8");
+            c.setFixedLengthStreamingMode(b.length);
+            OutputStream os = c.getOutputStream();
+            os.write(b); os.flush(); os.close();
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (in == null) throw new Exception("HTTP " + code);
+            BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            r.close();
+            if (code == 401 && oauth && attempt == 0) {
+                // Stale/revoked token between the freshness check and
+                // this call — refresh once and retry once.
+                if (auth.refreshOAuthToken()) continue;
+            }
+            if (code >= 400) throw new Exception("HTTP " + code);
+            return sb.toString();
+        }
+        throw lastErr != null ? lastErr : new Exception("HTTP 401");
     }
 
     private static JSONObject signedInPlayerBody(String videoId, String clientName, String clientVersion, String visitor) throws Exception {
