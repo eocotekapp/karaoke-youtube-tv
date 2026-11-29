@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Karaoke YouTube</string>
+    <string name="auto_install_desc">Tự bấm nút Cài đặt trên màn hình cài đặt hệ thống khi Karaoke tải bản mới về, để cập nhật không cần bấm tay. Chỉ hoạt động trên màn hình cài đặt ứng dụng, không bấm gì ở app khác.</string>
     <style name="KaraokeTheme" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
         <item name="android:windowBackground">#ff09090d</item>
         <item name="android:windowFullscreen">true</item>

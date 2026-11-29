@@ -253,7 +253,8 @@ public class PlayerService extends Service {
         handler.postDelayed(watchdog, 10000);
         // v1.0.27: self-update — first check ~20 s after start (the service
         // just came up; the network/tunnel is still settling), then every
-        // ~6 h via the watchdog (UpdateChecker.maybeCheckPeriodic).
+        // 1 min via the watchdog (UpdateChecker.maybeCheckPeriodic;
+        // v1.0.40: was ~6 h — user wants updates FAST).
         updateChecker = new UpdateChecker(this);
         handler.postDelayed(updateCheckStart, 20000);
         // Floating QR overlay (Pinggy URL only) — independent of the activity.
@@ -269,7 +270,7 @@ public class PlayerService extends Service {
 
     // Watchdog: revive RemoteServer if it died, revive the Pinggy session if
     // it dropped without the tunnel's own reconnect loop catching it.
-    // v1.0.27: also gates the self-update check cadence (~6 h).
+    // v1.0.27: also gates the self-update check cadence (v1.0.40: 1 min).
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             try {
@@ -928,8 +929,9 @@ public class PlayerService extends Service {
     public UpdateChecker getUpdateChecker() { return updateChecker; }
 
     // v1.0.27: first update check shortly after the service starts (plain
-    // HTTPS to raw.githubusercontent.com — no tunnel involved). The 6 h
-    // cadence after that is gated by the watchdog (maybeCheckPeriodic).
+    // HTTPS to raw.githubusercontent.com — no tunnel involved). The 1 min
+    // cadence after that is gated by the watchdog (maybeCheckPeriodic;
+    // v1.0.40: was 6 h — user wants updates FAST).
     private final Runnable updateCheckStart = new Runnable() {
         @Override public void run() {
             try { if (updateChecker != null) updateChecker.check(); }

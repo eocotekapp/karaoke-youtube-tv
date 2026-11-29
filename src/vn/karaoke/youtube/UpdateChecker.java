@@ -26,12 +26,17 @@ import java.net.URL;
  * new version by hand through Downloader codes, so the app now updates
  * itself — as far as a stock, unrooted box allows.
  *
- * HONEST LIMIT (do not claim otherwise anywhere — code, README or panel):
- * a fully SILENT install is impossible for a normal app on a stock box
- * (only system apps / root can install without the user's tap). What the
- * app does: detect a new version, download it in the background, verify
- * it, and show the SYSTEM install screen — the user presses "Cài đặt"
- * once on the remote. That is the whole design.
+ * v1.0.40: AUTO-INSTALL. The user is tired of the install screen
+ * stopping at "Cài đặt" every release, so the screen is now
+ * auto-confirmed: promptInstall() opens the system installer itself
+ * (not only when the activity is in the foreground) and the
+ * AutoInstallService (AccessibilityService, enabled once by the user in
+ * TV Settings -> Accessibility) taps Install for him, then Open.
+ * HONEST LIMIT (still true): this is NOT a truly silent install — the
+ * install screen still flashes briefly while the service taps Install.
+ * A fully silent install would need device-owner / root, which this
+ * stock box does not have. The notification stays as the fallback if
+ * the installer window cannot be opened from the background.
  *
  * SOURCE OF TRUTH: a stable version file in the public GitHub repo
  * (the parent updates it on every release; the app never hardcodes a
@@ -43,12 +48,17 @@ import java.net.URL;
  * involved). The APK is always signed with the same keystore, so
  * installing over the old version works.
  *
- * CADENCE: one check ~20 s after the service starts (PlayerService) and
- * every ~6 h while the service runs, gated by the existing 10 s watchdog
- * tick (no new timer service). A failed check retries in 30 min.
- * A finished download is never re-downloaded (SharedPreferences
- * `update_downloaded_version`); a verified download re-prompts the
- * install on the next check / app start, never nags in between.
+ * v1.0.40: POLL EVERY 1 MINUTE (user 2026-11-29: check must be FAST and
+ * IMMEDIATE — a new version must download and install at once, not on
+ * a 6 h cadence and not only at app start). CHECK_INTERVAL_MS is 1 min
+ * while the service runs, gated by the existing 10 s watchdog tick; the
+ * first check still fires ~20 s after service start. The primary path
+ * is POST /api/update/check, which Mesu calls right after publishing a
+ * new version so the box updates within seconds; the 1-min poll is only
+ * the safety net if that push never arrives. A 1-min poll costs one
+ * tiny version.json GET per minute (plain HTTPS, no tunnel) and uploads
+ * NOTHING to the log webhook on routine no-update checks (uploads fire
+ * only once per found/downloaded version, as before).
  *
  * LOGS: every step logs "Cap nhat: ..." to StartupLog. The UPDATE upload
  * tag fires ONLY when a new version is found and when a download
@@ -59,7 +69,7 @@ public class UpdateChecker {
     public static final String VERSION_URL =
             "https://raw.githubusercontent.com/eocotekapp/karaoke-youtube-tv/main/version.json";
     private static final String PREFS = "karaoke_prefs";
-    private static final long CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000; // 6 h
+    private static final long CHECK_INTERVAL_MS = 60L * 1000; // v1.0.40: 1 min (was 6 h — user wants updates FAST, see header)
     private static final long RETRY_AFTER_ERROR_MS = 30L * 60 * 1000; // 30 min
     private static final int NOTIF_UPDATE_ID = 8794;
     private static final String CHANNEL_UPDATE = "karaoke_update";
@@ -121,6 +131,32 @@ public class UpdateChecker {
         } catch (Throwable ignored) { }
     }
 
+    /** v1.0.40: remote trigger (POST /api/update/check). Starts a check
+     * immediately (bypasses the 1 min poll cadence — check() itself has no
+     * cadence gate; maybeCheckPeriodic() is the gated one) and reports
+     * what happened, so the panel can toast a short status:
+     * "checking" = a check is running (or was just started),
+     * "ready" = a verified download was already waiting (the installer
+     * is opened again at once), "off" = auto-update is switched off,
+     * "error" = the trigger itself threw. Whether the just-started check
+     * finds a newer version is visible afterwards via getState() /
+     * /api/update/status — the panel polls /api/state (updFoot) anyway.
+     * The caller maps these to text. */
+    public String triggerCheck() {
+        try {
+            if (checking) return "checking";
+            if (!isAutoUpdate()) return "off";
+            if (available && "ready".equals(state)) {
+                promptInstall();
+                return "ready";
+            }
+            check();
+            return "checking";
+        } catch (Throwable t) {
+            return "error";
+        }
+    }
+
     /** Kick off a check on a background thread (idempotent while one runs). */
     public void check() {
         synchronized (this) {
@@ -143,7 +179,7 @@ public class UpdateChecker {
         }
         // Mark the attempt now so the watchdog cannot fire a second check
         // while this one runs; on failure the stamp is moved back so the
-        // next attempt comes in 30 min instead of 6 h (see fail()).
+        // next attempt comes in 30 min instead of 1 min (see fail()).
         prefs().edit().putLong("update_last_check_ms", System.currentTimeMillis()).apply();
         state = "checking";
         StartupLog.log("Cap nhat: kiem tra");
@@ -284,7 +320,7 @@ public class UpdateChecker {
     private void fail(String msg) {
         StartupLog.log("Cap nhat: LOI " + msg);
         state = "error";
-        // Retry in 30 min instead of 6 h: move the last-check stamp back.
+        // Retry in 30 min instead of 1 min: move the last-check stamp back.
         try {
             long retryAt = System.currentTimeMillis() - CHECK_INTERVAL_MS + RETRY_AFTER_ERROR_MS;
             prefs().edit().putLong("update_last_check_ms", retryAt).apply();
@@ -318,9 +354,15 @@ public class UpdateChecker {
     /** v1.0.27: show the install prompt for a verified download. Posts a
      * HIGH-PRIORITY notification ("Có bản Karaoke mới <name> — chạm để cài
      * đặt") whose tap fires the system installer, AND fires the installer
-     * directly when the activity is in the foreground. If the user
-     * dismisses it (or it fails), nothing nags: the download stays cached
-     * and the next check / app start re-prompts (see doCheck()).
+     * directly.
+     * v1.0.40: the installer is now ALWAYS opened directly (not only when
+     * the activity is in the foreground) — the AutoInstallService can
+     * only tap Install if the installer window actually appears. On
+     * API 30 a background activity start may be silently dropped by the
+     * system (no exception, just no window); the notification stays as
+     * the fallback then, and the next check / app start re-prompts.
+     * If the user dismisses it (or it fails), nothing nags: the download
+     * stays cached and the next check / app start re-prompts (see doCheck()).
      * No grant yet -> no prompt at all (state "grant"): the one-time
      * dialog in KaraokeActivity is the ask path; the next check after the
      * grant re-prompts. */
@@ -363,13 +405,15 @@ public class UpdateChecker {
                     .build();
             nm.notify(NOTIF_UPDATE_ID, n);
             StartupLog.log("Cap nhat: da gui thong bao cai dat (" + remoteName + ")");
-            if (KaraokeActivity.isForeground) {
-                try {
-                    ctx.startActivity(it);
-                    StartupLog.log("Cap nhat: mo man hinh cai dat");
-                } catch (Throwable t) {
-                    StartupLog.log("Cap nhat: mo man hinh cai dat LOI: " + t);
-                }
+            // v1.0.40: always try to open the installer — the
+            // AutoInstallService auto-confirms it. A background start may
+            // be dropped silently on API 30 (no exception); the
+            // notification above is the fallback then.
+            try {
+                ctx.startActivity(it);
+                StartupLog.log("Cap nhat: mo man hinh cai dat");
+            } catch (Throwable t) {
+                StartupLog.log("Cap nhat: mo man hinh cai dat LOI: " + t);
             }
         } catch (Throwable t) {
             StartupLog.log("Cap nhat: prompt LOI: " + t);
@@ -380,7 +424,7 @@ public class UpdateChecker {
      * just granted unknown-sources in Settings, so if the state is "grant"
      * and the grant is now given, re-run the check at once (the cached
      * download is verified, not re-downloaded) instead of waiting up to
-     * 6 h for the next periodic check. */
+     * 1 min for the next periodic check. */
     public void recheckAfterGrant() {
         try {
             if (!"grant".equals(state)) return;

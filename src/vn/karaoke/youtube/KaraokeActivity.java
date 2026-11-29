@@ -452,7 +452,7 @@ public class KaraokeActivity extends Activity {
             prefs.edit().putBoolean("install_prompt_asked", true).apply();
             new AlertDialog.Builder(this)
                     .setTitle("Cho phép tự cập nhật?")
-                    .setMessage("Cho phép Karaoke tự tải bản mới và hiện màn hình cài đặt, để anh không phải cài thủ công qua Downloader nữa. App chỉ cài khi anh bấm Cài đặt.")
+                    .setMessage("Cho phép Karaoke tự tải bản mới và tự cài đặt, để anh không phải cài thủ công qua Downloader nữa. Màn hình cài đặt có thể hiện lên chốc lát rồi tự bấm Cài đặt (cần bật thêm \"Karaoke Auto-Install\" trong Cài đặt TV → Trợ năng một lần).")
                     .setPositiveButton("Cho phép", new DialogInterface.OnClickListener() {
                         @Override public void onClick(DialogInterface d, int which) {
                             try {
@@ -689,7 +689,7 @@ public class KaraokeActivity extends Activity {
         startQrOverlay();
         // v1.0.27: the user may have just granted unknown-sources in
         // Settings — if an update is downloaded and waiting for the grant,
-        // re-run the check at once instead of waiting up to 6 h.
+        // re-run the check at once instead of waiting up to 1 min.
         try { PlayerService s1 = PlayerService.getInstance(); if (s1 != null && s1.getUpdateChecker() != null) s1.getUpdateChecker().recheckAfterGrant(); } catch (Throwable ignored) { }
         if (webView != null) webView.loadUrl("javascript:if(window.refresh)refresh()");
     }

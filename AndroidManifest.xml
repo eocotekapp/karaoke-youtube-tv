@@ -5,8 +5,8 @@
      NO Termux, NO com.gathin.* references. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="vn.karaoke.youtube"
-    android:versionCode="40"
-    android:versionName="1.0.39-pinggy">
+    android:versionCode="41"
+    android:versionName="1.0.40-pinggy">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30" />
 
@@ -26,8 +26,16 @@
     <!-- v1.0.27 self-update: the app installs its own updates (one tap on
          the system installer — silent install is impossible on a stock box).
          Declaring it does not grant it; the user grants it once in Settings
-         (see KaraokeActivity.maybePromptInstall). -->
+         (see KaraokeActivity.maybePromptInstall).
+         v1.0.40: the install screen is now auto-confirmed by the
+         AutoInstallService (AccessibilityService, enabled once by the user
+         in TV Settings -> Accessibility) — the user no longer taps
+         "Cài đặt" himself. The screen may still flash briefly; a truly
+         silent install would need device-owner/root, which this box
+         does not have. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- v1.0.40: the accessibility service needs no uses-permission; the
+         BIND_ACCESSIBILITY_SERVICE permission is on the service itself. -->
 
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -68,6 +76,25 @@
         <service
             android:name=".QrOverlayService"
             android:exported="false" />
+        <!-- v1.0.40: AUTO-INSTALL (AccessibilityService). OFF by default —
+             the user enables it once in TV Settings -> Accessibility
+             ("Karaoke Auto-Install"). It only ever sees the system
+             package installer window (packageNames in
+             res/xml/auto_install_service.xml) and only taps its Install /
+             Open buttons. BIND_ACCESSIBILITY_SERVICE is mandatory: the
+             system binds the service only with this permission. -->
+        <service
+            android:name=".AutoInstallService"
+            android:label="Karaoke Auto-Install"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/auto_install_service" />
+        </service>
         <!-- v1.0.27: FileProvider serves the downloaded update APK to the
              system installer (ACTION_VIEW + FLAG_GRANT_READ_URI_PERMISSION).
              The APK lives in the app cache dir (see res/xml/file_paths.xml).
@@ -89,6 +116,18 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="vn.karaoke.youtube.action.PING" />
                 <action android:name="vn.karaoke.youtube.action.REVIVE" />
+            </intent-filter>
+        </receiver>
+        <!-- v1.0.40: RELAUNCH AFTER UPDATE — the system sends
+             MY_PACKAGE_REPLACED to the NEW version right after an update
+             install; the receiver restarts PlayerService and re-opens the
+             main activity so the app comes back by itself. Queue survives
+             in SharedPreferences; playback is NOT auto-resumed. -->
+        <receiver
+            android:name=".UpdateRelaunchReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
     </application>

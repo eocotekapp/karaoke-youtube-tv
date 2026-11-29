@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.0.40: AutoInstallService (AccessibilityService) — auto-taps the
+     Install button of the SYSTEM package installer only. packageNames
+     restricts the service to the two installer packages, so it can never
+     see or click inside any other app. canRetrieveWindowContent lets it
+     find the Install button by id/text. OFF by default: the user enables
+     it once in TV Settings -> Accessibility. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/auto_install_desc"
+    android:packageNames="com.android.packageinstaller,com.google.android.packageinstaller"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:notificationTimeout="100"
+    android:canRetrieveWindowContent="true" />
