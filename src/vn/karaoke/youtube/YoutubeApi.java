@@ -67,6 +67,39 @@ public class YoutubeApi {
     public volatile String visitorData = "";
     private volatile long deadUntil = 0;
 
+    /** v1.0.49: per-source attempt log for the last resolve() on this
+     * instance — read by /api/resolve/test (diagnostic only). Each
+     * entry: {source, ok, code, detail?} — source is one of
+     * signed-in-web / signed-in-tvhtml5 / signed-in-android /
+     * visionos / android / invidious; code is the HTTP code when
+     * known ("" otherwise). Cleared at the start of resolve(). */
+    private final JSONArray resolveAttempts = new JSONArray();
+    public JSONArray getResolveAttempts() {
+        JSONArray out = new JSONArray();
+        synchronized (resolveAttempts) {
+            for (int i = 0; i < resolveAttempts.length(); i++) out.put(resolveAttempts.optJSONObject(i));
+        }
+        return out;
+    }
+    private void recordAttempt(String source, boolean ok, String code, String detail) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("source", source);
+            o.put("ok", ok);
+            o.put("code", code == null ? "" : code);
+            if (detail != null && !detail.isEmpty()) o.put("detail", detail);
+            synchronized (resolveAttempts) { resolveAttempts.put(o); }
+        } catch (Exception ignored) { }
+    }
+    /** "HTTP 403" / "HTTP 403: ..." -> "403", "" when unknown. */
+    private static String httpCodeOf(Exception e) {
+        if (e == null) return "";
+        String m = e.getMessage();
+        if (m == null) return "";
+        java.util.regex.Matcher mm = java.util.regex.Pattern.compile("HTTP (\\d{3})").matcher(m);
+        return mm.find() ? mm.group(1) : "";
+    }
+
     public static class Video {
         public String id, title, channel, thumb;
         public long durationMs;
@@ -330,10 +363,13 @@ public class YoutubeApi {
             if (hasHlsManifest(r)) {
                 String hls = r.optJSONObject("streamingData").optString("hlsManifestUrl");
                 StartupLog.log("Resolve " + videoId + " visionos: co hlsManifestUrl");
+                recordAttempt("visionos", true, "200", null);
                 return r;
             }
+            recordAttempt("visionos", false, "", "no-manifest");
         } catch (Exception e) {
             StartupLog.log("Resolve " + videoId + " visionos LOI: " + e);
+            recordAttempt("visionos", false, httpCodeOf(e), null);
         }
         return null;
     }
@@ -436,13 +472,19 @@ public class YoutubeApi {
         boolean hasHls = false;
         int plainFormats = 0;
         String playability = "";
+        /** v1.0.49: playabilityStatus.reason (e.g. why a signed-in
+         * call returned no streams) — logged on failure. */
+        String playabilityReason = "";
     }
 
     private static SignedInResult analyzeSignedInPlayer(JSONObject r) {
         SignedInResult out = new SignedInResult();
         if (r == null) return out;
         JSONObject ps = r.optJSONObject("playabilityStatus");
-        if (ps != null) out.playability = ps.optString("status", "");
+        if (ps != null) {
+            out.playability = ps.optString("status", "");
+            out.playabilityReason = ps.optString("reason", "");
+        }
         // Ads: any of these present means the account is being served ads
         // (Premium accounts get none). Instrument only — never gates.
         out.hasAds = r.has("playerAds") || r.has("adPlacements") || r.has("adSlots");
@@ -492,55 +534,95 @@ public class YoutubeApi {
      * / DRM / no streams). NEVER throws — any failure just means the
      * caller falls through to the v1.0.35 ladder unchanged. Also records
      * the Premium probe (one log line per video, instrument only).
+     * v1.0.49: ANDROID fallback — when WEB and TVHTML5 BOTH fail with
+     * HTTP 403 (the box-side pattern after ~2 h of use: the Bearer
+     * token is still valid, but those two clients are refused), try
+     * ANDROID (client id 3) with the same Bearer token. OAuth sessions
+     * ONLY: Bearer is NEVER sent on ANDROID otherwise (the old rule —
+     * the anonymous ANDROID ladder below stays unauthenticated, and a
+     * cookie session never attempts ANDROID here).
      */
     public JSONArray resolveSignedIn(String videoId) {
         YouTubeAuth auth = YouTubeAuth.getInstance();
         if (!auth.isSignedIn()) return null;
         String[][] clients = {{"WEB", "1", WEB_CLIENT_VERSION}, {"TVHTML5", "7", TVHTML5_CLIENT_VERSION}};
+        boolean web403 = false, tv403 = false;
         for (String[] cl : clients) {
-            String name = cl[0], num = cl[1], ver = cl[2];
-            try {
-                JSONObject body = signedInPlayerBody(videoId, name, ver, visitorData.isEmpty() ? null : visitorData);
-                String s = fetchSignedIn("player", body, num, ver);
-                JSONObject r = new JSONObject(s);
-                updateVisitorData(r);
-                SignedInResult res = analyzeSignedInPlayer(r);
-                // Premium probe: signed in + no ads + usable streams =>
-                // "co the la Premium". There is no official Premium flag;
-                // absence of adPlacements/playerAds is the observable
-                // signal (research §2). Never gates playback.
-                boolean likely = !res.hasAds && (res.hasHls || res.candidates.length() > 0);
-                String probe = "Premium probe: " + videoId + " signed-in " + name.toLowerCase()
-                        + " ads=" + (res.hasAds ? "co" : "khong")
-                        + " hls=" + (res.hasHls ? "co" : "khong")
-                        + " sabr-only=" + (res.sabrOnly ? "co" : "khong")
-                        + " plainFormats=" + res.plainFormats
-                        + " playability=" + res.playability
-                        + " => premium " + (likely ? "CO THE" : "chua thay dau hieu");
-                StartupLog.log(probe);
-                auth.setProbe(videoId, likely, probe);
-                if (res.candidates.length() > 0) {
-                    for (int i = 0; i < res.candidates.length(); i++) {
-                        JSONObject c = res.candidates.optJSONObject(i);
-                        if (c != null) c.put("source", "signed-in-" + name.toLowerCase());
-                    }
-                    StartupLog.log("Phat " + videoId + ": signed-in " + name.toLowerCase()
-                            + " OK (" + res.candidates.length() + " ung vien)");
-                    return res.candidates;
-                }
-                StartupLog.log("Phat " + videoId + ": signed-in " + name.toLowerCase()
-                        + " khong co stream dung duoc (sabr-only=" + res.sabrOnly
-                        + ", playability=" + res.playability + ")");
-            } catch (Exception e) {
-                // HTTP 400/401/403 (stale client version, bad/expired
-                // session, SABR/DRM enforcement) — logged, then the next
-                // client, then the anonymous ladder. Never fails the song.
-                String m = e.getMessage();
-                if (m != null && m.length() > 200) m = m.substring(0, 200);
-                StartupLog.log("Phat " + videoId + ": signed-in " + name.toLowerCase() + " LOI: " + m);
-            }
+            SignedInAttempt a = trySignedInClient(videoId, cl[0], cl[1], cl[2]);
+            if (a.candidates != null && a.candidates.length() > 0) return a.candidates;
+            if ("WEB".equals(cl[0])) web403 = a.http403;
+            else tv403 = a.http403;
+        }
+        if (web403 && tv403 && "oauth".equals(auth.sessionSourceName())) {
+            SignedInAttempt a = trySignedInClient(videoId, "ANDROID", "3", CLIENT_VERSION);
+            if (a.candidates != null && a.candidates.length() > 0) return a.candidates;
         }
         return null;
+    }
+
+    /** v1.0.49: one signed-in player attempt for one client (the old
+     * resolveSignedIn loop body, extracted so WEB / TVHTML5 / ANDROID
+     * share it). Returns the usable candidates (null when none) and
+     * whether the attempt failed with HTTP 403. */
+    private static class SignedInAttempt {
+        JSONArray candidates = null;
+        boolean http403 = false;
+    }
+
+    private SignedInAttempt trySignedInClient(String videoId, String name, String num, String ver) {
+        SignedInAttempt out = new SignedInAttempt();
+        String src = "signed-in-" + name.toLowerCase();
+        try {
+            JSONObject body = signedInPlayerBody(videoId, name, ver, visitorData.isEmpty() ? null : visitorData);
+            String s = fetchSignedIn("player", body, num, ver);
+            JSONObject r = new JSONObject(s);
+            updateVisitorData(r);
+            SignedInResult res = analyzeSignedInPlayer(r);
+            // Premium probe: signed in + no ads + usable streams =>
+            // "co the la Premium". There is no official Premium flag;
+            // absence of adPlacements/playerAds is the observable
+            // signal (research §2). Never gates playback.
+            boolean likely = !res.hasAds && (res.hasHls || res.candidates.length() > 0);
+            String probe = "Premium probe: " + videoId + " signed-in " + name.toLowerCase()
+                    + " ads=" + (res.hasAds ? "co" : "khong")
+                    + " hls=" + (res.hasHls ? "co" : "khong")
+                    + " sabr-only=" + (res.sabrOnly ? "co" : "khong")
+                    + " plainFormats=" + res.plainFormats
+                    + " playability=" + res.playability
+                    + " => premium " + (likely ? "CO THE" : "chua thay dau hieu");
+            StartupLog.log(probe);
+            YouTubeAuth.getInstance().setProbe(videoId, likely, probe);
+            if (res.candidates.length() > 0) {
+                for (int i = 0; i < res.candidates.length(); i++) {
+                    JSONObject c = res.candidates.optJSONObject(i);
+                    if (c != null) c.put("source", src);
+                }
+                StartupLog.log("Phat " + videoId + ": signed-in " + name.toLowerCase()
+                        + " OK (" + res.candidates.length() + " ung vien)");
+                recordAttempt(src, true, "200", null);
+                out.candidates = res.candidates;
+                return out;
+            }
+            String detail = "no-stream sabr-only=" + res.sabrOnly
+                    + " playability=" + res.playability
+                    + (res.playabilityReason.isEmpty() ? "" : " reason=" + res.playabilityReason);
+            StartupLog.log("Phat " + videoId + ": signed-in " + name.toLowerCase()
+                    + " khong co stream dung duoc (sabr-only=" + res.sabrOnly
+                    + ", playability=" + res.playability
+                    + (res.playabilityReason.isEmpty() ? "" : ", reason=" + res.playabilityReason) + ")");
+            recordAttempt(src, false, "", detail);
+        } catch (Exception e) {
+            // HTTP 400/401/403 (stale client version, bad/expired
+            // session, SABR/DRM enforcement) — logged, then the next
+            // client, then the anonymous ladder. Never fails the song.
+            String m = e.getMessage();
+            if (m != null && m.length() > 200) m = m.substring(0, 200);
+            StartupLog.log("Phat " + videoId + ": signed-in " + name.toLowerCase() + " LOI: " + m);
+            String code = httpCodeOf(e);
+            out.http403 = "403".equals(code);
+            recordAttempt(src, false, code, null);
+        }
+        return out;
     }
 
     /** Collect every JSONObject stored under `key` anywhere in the tree
@@ -821,6 +903,9 @@ public class YoutubeApi {
      * candidate and has no progressive entry to force).
      */
     public JSONObject resolve(String videoId, boolean fullLadder) throws Exception {
+        synchronized (resolveAttempts) {
+            while (resolveAttempts.length() > 0) resolveAttempts.remove(0);
+        }
         String cached = getCached(directCache, videoId);
         if (cached != null) return new JSONObject(cached);
         JSONObject result = new JSONObject();
@@ -919,9 +1004,13 @@ public class YoutubeApi {
                 JSONArray fm = sd != null ? sd.optJSONArray("formats") : null;
                 StartupLog.log("Resolve " + videoId + " android: 0 dinh dang, playability="
                         + (ps == null ? "?" : ps.optString("status", "?"))
+                        + (ps == null || ps.optString("reason", "").isEmpty() ? "" : " reason=" + ps.optString("reason"))
                         + ", formats=" + (fm == null ? 0 : fm.length())
                         + ", adaptive=" + (af == null ? 0 : af.length()));
             }
+            // v1.0.49: diagnostic attempt record for the anonymous
+            // ANDROID player call (see resolveAttempts).
+            recordAttempt("android", true, "200", cands.length() == 0 ? "0-format" : null);
             result.put("candidates", cands);
             // v1.0.31: VISIONOS HLS FIRST — the original Gathin mechanism
             // (decoded from tvhome-new.apk): two-call visitorData dance,
@@ -995,6 +1084,7 @@ public class YoutubeApi {
             // ANDROID player call failed (network/cooling) — the VISIONOS
             // dance is a separate endpoint, so try it before Invidious.
             // v1.0.38: reuse the attempt from above when it already ran.
+            recordAttempt("android", false, httpCodeOf(e), null);
             JSONArray fb = new JSONArray();
             String visHls = quietVisHls;
             if (visHls == null && fullLadder) visHls = resolveVisionosHls(videoId);
@@ -1106,10 +1196,12 @@ public class YoutubeApi {
                     JSONObject r = new JSONObject();
                     r.put("title", o.optString("title"));
                     r.put("candidates", cands);
+                    recordAttempt("invidious", true, "200", host);
                     return r;
                 }
             } catch (Exception ignored) { }
         }
+        recordAttempt("invidious", false, "", "all-failed");
         return null;
     }
 

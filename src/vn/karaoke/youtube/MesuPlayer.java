@@ -168,11 +168,19 @@ public class MesuPlayer {
     private volatile boolean hlsProxyRetried = false;
     private volatile boolean hlsPlayedOnce = false;
 
-    /** v1.0.37: the one 403 re-resolve (see onPlayerError) was already
-     * used for this track. Per TRACK, not per candidate — reset in
-     * play() (new track) and stop(), never in buildSourceForCandidate
-     * (a fresh candidate list from the retry must not re-trigger it). */
-    private volatile boolean hls403Retried = false;
+    /** v1.0.37: the 403 re-resolves (see onPlayerError) already used
+     * for this track. v1.0.49: up to THREE, each with a fresh
+     * YoutubeApi + full ladder (ANDROID progressive + Invidious HLS +
+     * Invidious progressive, not just the quiet VISIONOS HLS) and
+     * ~4 s apart — one re-resolve of the same VISIONOS URL 403s
+     * again on a flagged session (proven live 2026-11-29 14:13:
+     * tJJQdnFZaik 403'd on signed-in WEB + TVHTML5 + VISIONOS HLS,
+     * the re-resolve 403'd too, the proxy on the same URL 403'd too,
+     * while mtuooBFGHQE re-resolved and played fine). Per TRACK,
+     * not per candidate — reset in play() (new track) and stop(),
+     * never in buildSourceForCandidate (a fresh candidate list from
+     * the retry must not re-trigger it). */
+    private volatile int hls403RetryCount = 0;
 
     /** v1.0.35: runtime candidate fallback (the proven-live bug:
      * prepareFromCandidates played the FIRST usable candidate and
@@ -297,18 +305,25 @@ public class MesuPlayer {
                 // live 2026-11-28 ~20:11: direct HLS 403 AND the proxy
                 // retry 403 on every track after ~2 h of use). Retrying
                 // the same URL via the proxy is useless (it 403s too) —
-                // mint FRESH URLs instead: re-resolve the track once with
-                // a cleared session and replay from the fresh candidate
-                // list. One attempt only (hls403Retried); a second 403
+                // mint FRESH URLs instead: re-resolve the track with a
+                // cleared session and replay from the fresh candidate
+                // list. v1.0.49: up to THREE re-resolves per track
+                // (hls403RetryCount), each with the FULL ladder (not
+                // just the quiet VISIONOS HLS — proven live 2026-11-29
+                // 14:13: the one re-resolve of the same VISIONOS URL
+                // 403'd again while another video re-resolved fine),
+                // spaced ~4 s apart so the box is not hammering
+                // YouTube. When the budget is spent, a further 403
                 // falls through to the proxy/candidate paths below.
                 // Mid-play errors (hlsPlayedOnce) never take this path.
-                if (!hlsPlayedOnce && !hls403Retried && isHttp403(error)) {
-                    hls403Retried = true;
+                if (!hlsPlayedOnce && hls403RetryCount < 3 && isHttp403(error)) {
+                    hls403RetryCount++;
                     final String retryId = currentId;
-                    StartupLog.log("Phat " + currentId + ": 403, lay link moi");
-                    new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+                    final int attempt = hls403RetryCount;
+                    StartupLog.log("Phat " + currentId + ": 403, lay link moi (lan " + attempt + "/3)" + hlsFailDetail());
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
                         @Override public void run() { retryResolveAfter403(retryId); }
-                    });
+                    }, 4000);
                     return;
                 }
                 // v1.0.31 (a): direct-then-proxy HLS retry (mirrors the
@@ -337,7 +352,7 @@ public class MesuPlayer {
                 if (hlsDirectUrl != null && !hlsProxyRetried && !hlsPlayedOnce) {
                     hlsProxyRetried = true;
                     final String u = hlsDirectUrl;
-                    StartupLog.log("Phat " + currentId + ": hls truc tiep LOI, thu qua proxy: " + error.getMessage() + errDetail(error));
+                    StartupLog.log("Phat " + currentId + ": hls truc tiep LOI, thu qua proxy: " + error.getMessage() + errDetail(error) + hlsFailDetail());
                     new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
                         @Override public void run() { retryHlsViaProxy(u); }
                     });
@@ -347,7 +362,7 @@ public class MesuPlayer {
                     final String errId = currentId;
                     final JSONArray savedCands = trackCandidates;
                     final int failedIndex = trackCandIndex;
-                    final String errLine = (error.getMessage() == null ? "playback error" : error.getMessage()) + errDetail(error);
+                    final String errLine = (error.getMessage() == null ? "playback error" : error.getMessage()) + errDetail(error) + hlsFailDetail();
                     new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
                         @Override public void run() { advanceToNextCandidate(errId, savedCands, failedIndex, errLine); }
                     });
@@ -377,8 +392,8 @@ public class MesuPlayer {
         hlsDirectUrl = null;
         hlsProxyRetried = false;
         hlsPlayedOnce = false;
-        // v1.0.37: fresh track — a later 403 still gets its one re-resolve.
-        hls403Retried = false;
+        // v1.0.37: fresh track — a later 403 still gets its re-resolves.
+        hls403RetryCount = 0;
         // v1.0.35: fresh track — no candidate list until resolve returns.
         trackCandidates = null;
         trackCandIndex = 0;
@@ -410,9 +425,9 @@ public class MesuPlayer {
      * first and hands over only the itag 18 candidate). Same state
      * reset + logging as play(); the prepare is posted to the main
      * looper exactly like play()'s resolver thread does. The
-     * hls403Retried flag is reset here too — this is a fresh play
-     * attempt for the track, so a later 403 still gets its one
-     * re-resolve. */
+     * hls403RetryCount is reset here too — this is a fresh play
+     * attempt for the track, so a later 403 still gets its
+     * re-resolves. */
     public synchronized void playCandidates(String videoId, String title, final JSONArray cands) {
         ensurePlayer();
         currentId = videoId;
@@ -423,7 +438,7 @@ public class MesuPlayer {
         hlsDirectUrl = null;
         hlsProxyRetried = false;
         hlsPlayedOnce = false;
-        hls403Retried = false;
+        hls403RetryCount = 0;
         trackCandidates = null;
         trackCandIndex = 0;
         StartupLog.log("Phat: " + videoId + " '" + currentTitle + "' (chi phat tu danh sach co san)");
@@ -504,13 +519,17 @@ public class MesuPlayer {
      * on the main thread). Re-resolves the SAME track with a cleared
      * session (fresh visitorData + fresh manifest URLs — the old URLs
      * are what 403'd) and prepares from the fresh candidate list.
-     * The hls403Retried flag is NOT reset here (play() was not
-     * called), so a second 403 on the fresh list cannot loop back
-     * here — it falls through to the proxy/candidate paths. Drops
-     * the retry when the track is no longer current (the user moved
-     * on while the resolve was in flight). On resolve failure the
-     * normal PLAY-ERR path runs — the player is left idle, never
-     * stuck mid-retry. */
+     * v1.0.49: the re-resolve uses the FULL ladder
+     * (resolve(videoId, true) — ANDROID progressive in
+     * VideoQuality.progressivePreference order + Invidious HLS +
+     * Invidious progressive, NOT just the quiet VISIONOS HLS that
+     * 403'd the first time) with a FRESH YoutubeApi instance each
+     * attempt. The hls403RetryCount is NOT reset here (play() was
+     * not called), so after 3 attempts a further 403 falls through
+     * to the proxy/candidate paths. Drops the retry when the track
+     * is no longer current (the user moved on while the resolve was
+     * in flight). On resolve failure the normal PLAY-ERR path runs —
+     * the player is left idle, never stuck mid-retry. */
     private synchronized void retryResolveAfter403(String videoId) {
         if (player == null || videoId == null || !videoId.equals(currentId)) return;
         if (stoppedByUser("lay link moi")) return; // v1.0.41: user stopped — stop() does NOT clear currentId, so without this a posted 403 retry would replay a stopped track
@@ -523,12 +542,13 @@ public class MesuPlayer {
         trackCandIndex = 0;
         lastState = 3;
         lastError = "";
+        final int attempt = hls403RetryCount;
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     YoutubeApi api = new YoutubeApi();
                     api.clearSession(videoId);
-                    final JSONObject r = api.resolve(videoId);
+                    final JSONObject r = api.resolve(videoId, true);
                     JSONArray cands = r.optJSONArray("candidates");
                     if (cands == null || cands.length() == 0) throw new Exception("no stream");
                     final JSONArray fcands = cands;
@@ -542,11 +562,37 @@ public class MesuPlayer {
                 } catch (Exception e) {
                     lastState = -1;
                     lastError = e.getMessage() == null ? "resolve failed" : e.getMessage();
-                    StartupLog.log("Phat " + videoId + " LOI resolve (403 retry): " + e);
+                    StartupLog.log("Phat " + videoId + " LOI resolve (403 retry lan " + attempt + "/3): " + e);
                     LogUploader.send("PLAY-ERR");
                 }
             }
         }).start();
+    }
+
+    /** v1.0.49: which manifest host + which candidate source just
+     * failed — the 403 log used to name only the videoId, so a dead
+     * VISIONOS manifest and a dead Invidious manifest looked
+     * identical. Returns e.g. " host=manifest.googlevideo.com
+     * source=visionos" ("" when nothing is known). */
+    private String hlsFailDetail() {
+        String host = "";
+        try {
+            if (hlsDirectUrl != null) {
+                java.net.URI u = new java.net.URI(hlsDirectUrl);
+                if (u.getHost() != null) host = u.getHost();
+            }
+        } catch (Exception ignored) { }
+        String src = "";
+        try {
+            if (trackCandidates != null && trackCandIndex >= 0 && trackCandIndex < trackCandidates.length()) {
+                JSONObject c = trackCandidates.optJSONObject(trackCandIndex);
+                if (c != null) src = c.optString("source", "");
+            }
+        } catch (Exception ignored) { }
+        String d = "";
+        if (!host.isEmpty()) d += " host=" + host;
+        if (!src.isEmpty()) d += " source=" + src;
+        return d;
     }
 
     /** v1.0.35: build the MediaSource for ONE candidate (index i of
@@ -704,7 +750,7 @@ public class MesuPlayer {
     public synchronized void stop() {
         if (player != null) { player.stop(); player.clearMediaItems(); }
         hlsDirectUrl = null; // v1.0.31: a stopped track has no retry pending
-        hls403Retried = false; // v1.0.37: a stopped track has no 403 retry pending
+        hls403RetryCount = 0; // v1.0.37: a stopped track has no 403 retry pending
         trackCandidates = null; // v1.0.35: a stopped track has no fallback pending
         lastState = -1;
     }

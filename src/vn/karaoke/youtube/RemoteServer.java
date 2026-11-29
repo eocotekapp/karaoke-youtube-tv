@@ -104,6 +104,9 @@ public class RemoteServer {
      * what terminates the panel's infinite scroll). Guarded by sync on this. */
     private String lastSearchQuery = null;
     private List<YoutubeApi.Video> lastSearchResults = null;
+    /** v1.0.49: /api/resolve/test rate limit — 1 call/second (a full-
+     * ladder resolve costs several InnerTube calls). */
+    private volatile long lastResolveTestMs = 0;
     private volatile int boundPort = -1;
     /** Port the server actually bound to (8792, or 8793-8795 if 8792 was busy). */
     public int getPort() { return boundPort > 0 ? boundPort : PORT; }
@@ -1170,6 +1173,66 @@ public class RemoteServer {
                 String id = q.get("id");
                 if (id == null) { sendJson(out, new JSONObject().put("error", "no id")); return; }
                 sendJson(out, new JSONObject(new MesuResolver().resolve(id)));
+                return;
+            }
+            case "/api/resolve/test": {
+                // v1.0.49: resolve diagnostics — resolve ONLY (full
+                // ladder), NEVER plays. Read-only: no admin token
+                // needed. Rate-limited to 1 call/second (a resolve
+                // costs several InnerTube calls). Answers
+                // {ok, videoId, title, durationMs, attempts:[{source,
+                // ok, code, detail?}], candidates, candidateList:[{kind,
+                // source, itag?}]}. attempts come from the fresh
+                // YoutubeApi instance (signed-in-web / signed-in-
+                // tvhtml5 / signed-in-android / visionos / android /
+                // invidious, in the order tried). On resolve failure
+                // the attempts so far are still returned.
+                long now = System.currentTimeMillis();
+                if (now - lastResolveTestMs < 1000) {
+                    sendJsonCode(out, 429, "Too Many Requests",
+                            new JSONObject().put("ok", false).put("error", "thử lại sau 1 giây"));
+                    return;
+                }
+                lastResolveTestMs = now;
+                String raw = q.get("videoId");
+                if (raw == null) raw = q.get("id");
+                String id = raw == null ? null : YoutubeApi.extractId(raw);
+                if (id == null || id.isEmpty()) {
+                    sendJson(out, new JSONObject().put("ok", false).put("error", "thiếu videoId"));
+                    return;
+                }
+                YoutubeApi ra = null;
+                try {
+                    ra = new YoutubeApi();
+                    JSONObject r = ra.resolve(id, true);
+                    JSONArray cands = r.optJSONArray("candidates");
+                    JSONObject o = new JSONObject();
+                    o.put("ok", true);
+                    o.put("videoId", id);
+                    o.put("title", r.optString("title", ""));
+                    o.put("durationMs", r.optLong("durationMs", 0));
+                    o.put("attempts", ra.getResolveAttempts());
+                    JSONArray cl = new JSONArray();
+                    if (cands != null) for (int i = 0; i < cands.length(); i++) {
+                        JSONObject c = cands.optJSONObject(i);
+                        if (c == null) continue;
+                        JSONObject one = new JSONObject();
+                        one.put("kind", c.optString("kind"));
+                        one.put("source", c.optString("source", ""));
+                        if (c.has("itag")) one.put("itag", c.optString("itag"));
+                        cl.put(one);
+                    }
+                    o.put("candidates", cl.length());
+                    o.put("candidateList", cl);
+                    sendJson(out, o);
+                } catch (Exception e) {
+                    String m = e.getMessage();
+                    if (m != null && m.length() > 200) m = m.substring(0, 200);
+                    JSONObject o = new JSONObject().put("ok", false).put("videoId", id)
+                            .put("error", m == null ? "resolve failed" : m);
+                    if (ra != null) o.put("attempts", ra.getResolveAttempts());
+                    sendJson(out, o);
+                }
                 return;
             }
             case "/api/update/check": {
