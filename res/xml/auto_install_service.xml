@@ -1,13 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- v1.0.40: AutoInstallService (AccessibilityService) — auto-taps the
-     Install button of the SYSTEM package installer only. packageNames
-     restricts the service to the two installer packages, so it can never
-     see or click inside any other app. canRetrieveWindowContent lets it
-     find the Install button by id/text. OFF by default: the user enables
-     it once in TV Settings -> Accessibility. -->
+<!-- v1.0.42: AutoInstallService (AccessibilityService) — auto-taps the
+     Install button of the SYSTEM package installer only.
+     v1.0.40 restricted the service to two installer packages via
+     packageNames, but the installer on this box never appeared at all
+     (background startActivity dropped), so the service saw nothing and
+     there was no way to learn which installer the box uses. packageNames
+     is therefore REMOVED: the service now receives window events from
+     all apps, but it still ONLY ever CLICKS inside a package whose name
+     is a known installer or contains "packageinstaller"/"installer", and
+     it ONLY logs package names (never window contents). While an update
+     install is pending it logs each foreground window's package name
+     ("AutoInstall: thay cua so <package>") so the next diagnosis knows
+     the exact installer package. canRetrieveWindowContent lets it find
+     the Install button by id/text. OFF by default: the user enables it
+     once in TV Settings -> Accessibility. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/auto_install_desc"
-    android:packageNames="com.android.packageinstaller,com.google.android.packageinstaller"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFlags="flagRetrieveInteractiveWindows"
     android:accessibilityFeedbackType="feedbackGeneric"

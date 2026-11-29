@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -15,13 +16,27 @@ import androidx.core.content.FileProvider;
 import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
+ * v1.0.42: INSTALL VIA PackageInstaller SESSION (the v1.0.40
+ * ACTION_VIEW startActivity was silently dropped by the system on this
+ * box — Android 10+ blocks background activity starts, so the log said
+ * "mo man hinh cai dat" while no installer window ever appeared and
+ * AutoInstallService never saw anything. Now promptInstall() creates a
+ * PackageInstaller session, writes the verified APK into it and commits:
+ * the SYSTEM itself then opens the install-confirmation screen via
+ * STATUS_PENDING_USER_ACTION (InstallStatusReceiver), which a background
+ * start can never block. The AutoInstallService taps Install / Open as
+ * before. The HIGH-PRIORITY notification stays as the fallback (tap it
+ * to open the installer by hand). Still NOT a truly silent install —
+ * the system confirmation screen appears and is auto-tapped.
  * v1.0.27: SELF-UPDATE (semi-auto). The user is tired of installing every
  * new version by hand through Downloader codes, so the app now updates
  * itself — as far as a stock, unrooted box allows.
@@ -353,16 +368,19 @@ public class UpdateChecker {
 
     /** v1.0.27: show the install prompt for a verified download. Posts a
      * HIGH-PRIORITY notification ("Có bản Karaoke mới <name> — chạm để cài
-     * đặt") whose tap fires the system installer, AND fires the installer
-     * directly.
-     * v1.0.40: the installer is now ALWAYS opened directly (not only when
-     * the activity is in the foreground) — the AutoInstallService can
-     * only tap Install if the installer window actually appears. On
-     * API 30 a background activity start may be silently dropped by the
-     * system (no exception, just no window); the notification stays as
-     * the fallback then, and the next check / app start re-prompts.
-     * If the user dismisses it (or it fails), nothing nags: the download
-     * stays cached and the next check / app start re-prompts (see doCheck()).
+     * đặt") whose tap fires the system installer by hand.
+     * v1.0.40: the installer was ALSO opened directly via ACTION_VIEW
+     * startActivity — that call was silently dropped by the system on
+     * this box (Android 10+ blocks background activity starts; the log
+     * said "mo man hinh cai dat" while no installer window ever
+     * appeared, and the TV kept playing MrBeast at 10:39).
+     * v1.0.42: the ACTION_VIEW startActivity is GONE. The install now
+     * goes through a PackageInstaller session (installViaSession): the
+     * SYSTEM opens the confirmation screen itself via
+     * STATUS_PENDING_USER_ACTION, which a background start can never
+     * block. The notification stays as the fallback. If the user
+     * dismisses it (or it fails), nothing nags: the download stays
+     * cached and the next check / app start re-prompts (see doCheck()).
      * No grant yet -> no prompt at all (state "grant"): the one-time
      * dialog in KaraokeActivity is the ask path; the next check after the
      * grant re-prompts. */
@@ -405,18 +423,64 @@ public class UpdateChecker {
                     .build();
             nm.notify(NOTIF_UPDATE_ID, n);
             StartupLog.log("Cap nhat: da gui thong bao cai dat (" + remoteName + ")");
-            // v1.0.40: always try to open the installer — the
-            // AutoInstallService auto-confirms it. A background start may
-            // be dropped silently on API 30 (no exception); the
-            // notification above is the fallback then.
-            try {
-                ctx.startActivity(it);
-                StartupLog.log("Cap nhat: mo man hinh cai dat");
-            } catch (Throwable t) {
-                StartupLog.log("Cap nhat: mo man hinh cai dat LOI: " + t);
-            }
+            // v1.0.42: session install (see installViaSession). The old
+            // direct startActivity(it) is deliberately gone — it was
+            // silently dropped on this box.
+            installViaSession(f);
         } catch (Throwable t) {
             StartupLog.log("Cap nhat: prompt LOI: " + t);
+        }
+    }
+
+    /** v1.0.42: install the verified APK through a PackageInstaller
+     * session. The app only writes the APK into the session and commits;
+     * the SYSTEM then opens the install-confirmation screen via
+     * STATUS_PENDING_USER_ACTION (InstallStatusReceiver) — a background
+     * activity start from our service can no longer be dropped, because
+     * we never start one. AutoInstallService taps Install / Open on
+     * that screen as before. On any failure the session is abandoned,
+     * the pending-update flag is cleared and state goes to "error"
+     * (the 1-min poll retries). */
+    private void installViaSession(File apk) {
+        PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(ctx.getPackageName());
+        // NOTE: no setRequireUserAction() call — the SDK's android.jar
+        // has no such method, and the session default IS
+        // USER_ACTION_REQUIRED anyway: commit() returns
+        // STATUS_PENDING_USER_ACTION and the system shows the
+        // confirmation screen (which is exactly what we want — the
+        // AutoInstallService taps Install on it).
+        int sessionId = -1;
+        PackageInstaller.Session session = null;
+        try {
+            sessionId = installer.createSession(params);
+            StartupLog.log("Cap nhat: tao session " + sessionId);
+            session = installer.openSession(sessionId);
+            OutputStream out = session.openWrite("package", 0, apk.length());
+            InputStream in = new FileInputStream(apk);
+            byte[] buf = new byte[32 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            session.fsync(out);
+            out.close();
+            in.close();
+            StartupLog.log("Cap nhat: ghi APK xong");
+            Intent statusIntent = new Intent(ctx, InstallStatusReceiver.class);
+            statusIntent.setAction(InstallStatusReceiver.ACTION);
+            PendingIntent statusPi = PendingIntent.getBroadcast(ctx, 3, statusIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            AutoInstallService.setPendingUpdate(true);
+            session.commit(statusPi.getIntentSender());
+            StartupLog.log("Cap nhat: commit session " + sessionId);
+        } catch (Throwable t) {
+            StartupLog.log("Cap nhat: session LOI: " + t);
+            AutoInstallService.setPendingUpdate(false);
+            if (session != null) {
+                try { session.abandon(); } catch (Exception ignored) { }
+            }
+            state = "error";
         }
     }
 

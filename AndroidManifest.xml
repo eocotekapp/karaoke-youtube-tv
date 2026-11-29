@@ -5,8 +5,8 @@
      NO Termux, NO com.gathin.* references. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="vn.karaoke.youtube"
-    android:versionCode="42"
-    android:versionName="1.0.41-pinggy">
+    android:versionCode="43"
+    android:versionName="1.0.42-pinggy">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30" />
 
@@ -78,11 +78,14 @@
             android:exported="false" />
         <!-- v1.0.40: AUTO-INSTALL (AccessibilityService). OFF by default —
              the user enables it once in TV Settings -> Accessibility
-             ("Karaoke Auto-Install"). It only ever sees the system
-             package installer window (packageNames in
-             res/xml/auto_install_service.xml) and only taps its Install /
-             Open buttons. BIND_ACCESSIBILITY_SERVICE is mandatory: the
-             system binds the service only with this permission. -->
+             ("Karaoke Auto-Install"). v1.0.42: it only ever CLICKS inside
+             a package whose name is a known installer or contains
+             "packageinstaller"/"installer", and only logs package names
+             (never window contents); while an update install is pending
+             it logs each foreground window's package name so the exact
+             installer on this box can be identified. BIND_ACCESSIBILITY_SERVICE
+             is mandatory: the system binds the service only with this
+             permission. -->
         <service
             android:name=".AutoInstallService"
             android:label="Karaoke Auto-Install"
@@ -95,6 +98,21 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/auto_install_service" />
         </service>
+        <!-- v1.0.42: INSTALL STATUS — PackageInstaller session callback.
+             The system sends STATUS_PENDING_USER_ACTION (with the
+             install-confirmation intent), STATUS_SUCCESS and STATUS_FAILURE
+             to this receiver after UpdateChecker commits an install
+             session. Exported so the system can deliver the status
+             broadcast; the receiver only acts on the app's own action
+             and only starts a confirmation intent that targets an
+             installer package. -->
+        <receiver
+            android:name=".InstallStatusReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="vn.karaoke.youtube.action.INSTALL_STATUS" />
+            </intent-filter>
+        </receiver>
         <!-- v1.0.27: FileProvider serves the downloaded update APK to the
              system installer (ACTION_VIEW + FLAG_GRANT_READ_URI_PERMISSION).
              The APK lives in the app cache dir (see res/xml/file_paths.xml).
