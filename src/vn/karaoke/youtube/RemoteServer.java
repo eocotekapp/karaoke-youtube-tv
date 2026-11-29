@@ -1816,15 +1816,15 @@ private static final String PAGE =
         " dừng'}else{hs.className='status paused';ht.textContent='Chưa" +
         " phát'}$('bPlay').innerHTML=s.playing?IC_PAUSE:IC_PLAY;if(!volDrag&&s.volume>=0){$('vol').value=s.volume;$('volVal').textContent=s.volume+'%'}var n=s.queue?s.queue.length:0;var" +
         " bdg=$('qBdg');bdg.textContent=n;bdg.style.display=n>0?'':'none';$('lanUrl').textContent=s.lanUrl||'';$('pgUrl').textContent=s.pinggyUrl?(s.pinggyUrl+'/panel'):'';if(!qDrag&&!swipi" +
-        "ng){var q=$('queue');q.innerHTML='';if(!s.queue||!s.queue.length){q.innerHTML='<div class=\"empty\">Hàng chờ đang trống.</div>'}s.queue&&s.queue.forEach(function(it,i){var" +
+        "ng){var q=$('queue');var qSig=(s.queue||[]).map(function(it){return it.id}).join(',')+'|'+s.index;if(q.dataset.qSig!==qSig){q.dataset.qSig=qSig;q.innerHTML='';if(!s.queue||!s.queue.length){q.innerHTML='<div class=\"empty\">Hàng chờ đang trống.</div>'}s.queue&&s.queue.forEach(function(it,i){var" +
         " row=itemRow(it,[{icon:IC_PLAY,label:i===s.index?'Đang" +
         " phát':'Phát',cls:i===s.index?'go':'',fn:function(){post('/api/control',{action:'jump',index:i}).then(refresh)}}],{drag:1,swipeDel:1,swipePl:1});row.dataset.idx=i;if(i===s.index)ro" +
-        "w.className+=' now';q.appendChild(row)});fitAll(q)}}).catch(function(){})}var curQ='',curType='all',curCont='',searchDone=false,searchBusy=false,seenIds={};function" +
+        "w.className+=' now';q.appendChild(row)});fitAll(q)}}}).catch(function(){})}var curQ='',curType='all',curCont='',searchDone=false,searchBusy=false,seenIds={};function" +
         " showTab(w){$('tabSearch').style.display=w==='search'?'':'none';$('tabQueue').style.display=w==='queue'?'':'none';$('tabPl').style.display=w==='pl'?'':'none';$('tabSettings').style" +
         ".display=w==='settings'?'':'none';$('tabBtnSearch').className=w==='search'?'on':'';$('tabBtnQueue').className=w==='queue'?'on':'';$('tabBtnPl').className=w==='pl'?'on':'';$('tabBtn" +
         "Settings').className=w==='settings'?'on':'';if(w==='pl'){if(plOpenId)openPlist(plOpenId,plOpenName);else loadPlists()}if(w==='settings'){if(adminToken())updFoot();else" +
         " lockSettings();}var pid={search:'tabSearch',queue:'tabQueue',pl:'tabPl',settings:'tabSettings'}[w];var p=pid?$(pid):null;if(p){p.classList.remove('tabIn');void" +
-        " p.offsetWidth;p.classList.add('tabIn')}}$('tabBtnSearch').onclick=function(){showTab('search')};$('tabBtnQueue').onclick=function(){showTab('queue')};$('tabBtnPl').onclick=functio" +
+        " p.offsetWidth;p.classList.add('tabIn');if(w==='search'){fitAll($('results'));fitAll($('chResults'))}else if(w==='queue'){fitAll($('queue'))}}}$('tabBtnSearch').onclick=function(){showTab('search')};$('tabBtnQueue').onclick=function(){showTab('queue')};$('tabBtnPl').onclick=functio" +
         "n(){showTab('pl')};$('tabBtnSettings').onclick=function(){showTab('settings')};function resultRow(it){return" +
         " itemRow(it,[{icon:IC_PLAY,label:'Phát',cls:'go flat',fn:function(){post('/api/playnow',it).then(refresh)}},{icon:IC_ENQ,label:'+" +
         " Chờ',cls:'flat enq',fn:function(){post('/api/enqueue',it).then(refresh)}}],{swipePl:1,swipeEnq:1})}function channelRow(it){var sub=[it.subs||'',it.videoCount||''].filter(function(x){return" +

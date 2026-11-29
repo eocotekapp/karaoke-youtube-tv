@@ -28,17 +28,19 @@ import java.util.Date;
  * — that is why the v1.0.42 auto-install failure was invisible: no
  * logs exist after the v1.0.42 manual install. The 2026-11-29 12:06
  * token (c61a4426…) died the same way ~15:14 on 2026-11-29 (40/50
- * stored). This token (minted 2026-11-29 ~15:14, expires ~2026-12-06)
- * is the replacement; same 50-request cap applies — when it dies,
- * mint a fresh token and rebuild (v1.0.28, v1.0.34, v1.0.38, v1.0.45
- * and v1.0.51 are token-swap builds).
+ * stored). The 2026-11-29 15:14 token (e48ab664…) died the same way
+ * ~20:44 on 2026-11-29 (47/50 stored). This token (minted 2026-11-29
+ * 20:50, expires ~2026-12-06) is the replacement; same 50-request
+ * cap applies — when it dies, mint a fresh token and rebuild
+ * (v1.0.28, v1.0.34, v1.0.38, v1.0.45, v1.0.51 and v1.0.60 are
+ * token-swap builds).
  */
 public class LogUploader {
     public static final String ENDPOINT =
-            "https://webhook.site/e48ab664-9431-4b76-acaa-bc5eec072045";
+            "https://webhook.site/0ca641f6-df5f-4d96-b335-87ac2b025674";
     /** Read the logs in a browser (same token): */
     public static final String VIEW_URL =
-            "https://webhook.site/#!/view/e48ab664-9431-4b76-acaa-bc5eec072045";
+            "https://webhook.site/#!/view/0ca641f6-df5f-4d96-b335-87ac2b025674";
 
     private static String buildBody(Context ctx, String tag) {
         return buildBody(ctx, tag, null, null);

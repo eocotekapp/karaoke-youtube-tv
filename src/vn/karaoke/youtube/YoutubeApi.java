@@ -858,6 +858,10 @@ public class YoutubeApi {
     public static class SearchPage {
         public List<JSONObject> items = new ArrayList<>();
         public String continuation = "";
+        /** v1.0.60: Shorts dropped by the search filter while
+         * building this page (diagnostic — logged by searchPage,
+         * not sent to the panel). */
+        public int shortsDropped = 0;
     }
 
     /** v1.0.53: one page of a channel's videos (+ the channel header). */
@@ -986,18 +990,90 @@ public class YoutubeApi {
         return ch;
     }
 
+    /** v1.0.60: max duration of a YouTube Short (3:00 — Shorts
+     * can be up to 3 minutes since Oct 2024). The ANDROID search
+     * response carries NO Shorts marker at all (verified live
+     * 2026-11-29 from the VM on ~1000 items over 4 responses:
+     * no reelItemRenderer / reelShelfRenderer / reelWatchEndpoint /
+     * /shorts/ URL / Shorts badge — Shorts arrive as plain
+     * compactVideoRenderer with a watchEndpoint), so duration is
+     * the only in-band signal. Proven on the same responses:
+     * 18/18 sampled videos <= 3:00 are true Shorts (final URL
+     * /shorts/<id> after following redirects), 0/5 over 10 min
+     * are. Trade-off: a genuine non-Short video <= 3:00 is also
+     * dropped. */
+    private static final long SHORTS_MAX_DURATION_MS = 180_000;
+
+    /** v1.0.60: true when a video/compactVideo renderer is a
+     * YouTube Short. Checks, in order: (b) reelWatchEndpoint,
+     * (c) any "/shorts/" URL inside navigationEndpoint,
+     * (d) a Shorts badge / SHORTS time-status overlay,
+     * (e) duration <= 3:00 (the only signal the ANDROID client
+     * actually returns — see SHORTS_MAX_DURATION_MS). Live /
+     * upcoming videos have no lengthText (duration 0) and are
+     * never dropped. */
+    private static boolean isShortsVideo(JSONObject vr) {
+        if (vr == null) return false;
+        JSONObject ne = vr.optJSONObject("navigationEndpoint");
+        if (ne != null) {
+            if (ne.has("reelWatchEndpoint")) return true;
+            if (containsShortsUrl(ne)) return true;
+        }
+        JSONArray badges = vr.optJSONArray("badges");
+        if (badges != null) for (int i = 0; i < badges.length(); i++) {
+            JSONObject b = badges.optJSONObject(i);
+            if (b == null) continue;
+            JSONObject mb = b.optJSONObject("metadataBadgeRenderer");
+            if (mb != null && "Shorts".equalsIgnoreCase(runsText(mb.optJSONObject("label")))) return true;
+        }
+        JSONArray ovs = vr.optJSONArray("thumbnailOverlays");
+        if (ovs != null) for (int i = 0; i < ovs.length(); i++) {
+            JSONObject ov = ovs.optJSONObject(i);
+            if (ov == null) continue;
+            JSONObject ts = ov.optJSONObject("thumbnailOverlayTimeStatusRenderer");
+            if (ts != null && "SHORTS".equalsIgnoreCase(ts.optString("style"))) return true;
+        }
+        long ms = parseDuration(runsText(vr.optJSONObject("lengthText")));
+        return ms > 0 && ms <= SHORTS_MAX_DURATION_MS;
+    }
+
+    /** v1.0.60: recursive "/shorts/" scan of one JSON subtree
+     * (navigationEndpoint only — never titles/thumbnails). */
+    private static boolean containsShortsUrl(Object node) {
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            JSONArray names = o.names();
+            if (names != null) for (int i = 0; i < names.length(); i++) {
+                if (containsShortsUrl(o.opt(names.optString(i)))) return true;
+            }
+            return false;
+        }
+        if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) if (containsShortsUrl(a.opt(i))) return true;
+            return false;
+        }
+        return node instanceof String && ((String) node).contains("/shorts/");
+    }
+
     /** v1.0.53: one search item (video or channel) -> its JSON.
      * videoRenderer and compactVideoRenderer share the same fields
      * (live ANDROID search returns compactVideoRenderer). Unknown
-     * item kinds (radio shelves, chips, ads) are skipped. */
-    private static void parseSearchItems(JSONArray items, List<JSONObject> out) {
-        if (items == null || out == null) return;
+     * item kinds (radio shelves, chips, ads) are skipped.
+     * v1.0.60: returns the number of Shorts dropped. Shorts are
+     * filtered ONLY here (search path) — channel pages use their
+     * own parser and are untouched. */
+    private static int parseSearchItems(JSONArray items, List<JSONObject> out) {
+        if (items == null || out == null) return 0;
+        int dropped = 0;
         for (int i = 0; i < items.length(); i++) {
             JSONObject it = items.optJSONObject(i);
             if (it == null) continue;
+            if (it.has("reelItemRenderer")) { dropped++; continue; }
             JSONObject vr = it.optJSONObject("videoRenderer");
             if (vr == null) vr = it.optJSONObject("compactVideoRenderer");
             if (vr != null) {
+                if (isShortsVideo(vr)) { dropped++; continue; }
                 Video v = videoFromRenderer(vr);
                 if (v != null) out.add(v.toJson());
                 continue;
@@ -1015,6 +1091,7 @@ public class YoutubeApi {
                 if (ch != null) out.add(ch.toJson());
             }
         }
+        return dropped;
     }
 
     /** v1.0.53: parse the sections of a first-page search response
@@ -1028,15 +1105,15 @@ public class YoutubeApi {
             JSONObject sec = sections.optJSONObject(i);
             if (sec == null) continue;
             JSONObject isr = sec.optJSONObject("itemSectionRenderer");
-            if (isr != null) { parseSearchItems(isr.optJSONArray("contents"), page.items); continue; }
+            if (isr != null) { page.shortsDropped += parseSearchItems(isr.optJSONArray("contents"), page.items); continue; }
             JSONObject shelf = sec.optJSONObject("shelfRenderer");
             if (shelf != null) {
                 JSONObject content = shelf.optJSONObject("content");
                 if (content == null) continue;
                 JSONObject vl = content.optJSONObject("verticalListRenderer");
-                if (vl != null) { parseSearchItems(vl.optJSONArray("items"), page.items); continue; }
+                if (vl != null) { page.shortsDropped += parseSearchItems(vl.optJSONArray("items"), page.items); continue; }
                 JSONObject hl = content.optJSONObject("horizontalListRenderer");
-                if (hl != null) parseSearchItems(hl.optJSONArray("items"), page.items);
+                if (hl != null) page.shortsDropped += parseSearchItems(hl.optJSONArray("items"), page.items);
             }
         }
         page.continuation = nextContinuation(sl);
@@ -1056,7 +1133,7 @@ public class YoutubeApi {
                     JSONObject sec = sections.optJSONObject(i);
                     if (sec == null) continue;
                     JSONObject isr = sec.optJSONObject("itemSectionRenderer");
-                    if (isr != null) parseSearchItems(isr.optJSONArray("contents"), page.items);
+                    if (isr != null) page.shortsDropped += parseSearchItems(isr.optJSONArray("contents"), page.items);
                 }
                 page.continuation = nextContinuation(slc);
                 return;
@@ -1069,7 +1146,7 @@ public class YoutubeApi {
             if (act == null) continue;
             JSONObject ac = act.optJSONObject("appendContinuationItemsAction");
             if (ac == null) continue;
-            parseSearchItems(ac.optJSONArray("continuationItems"), page.items);
+            page.shortsDropped += parseSearchItems(ac.optJSONArray("continuationItems"), page.items);
             String c = nextContinuation(ac);
             if (!c.isEmpty()) page.continuation = c;
         }
@@ -1087,9 +1164,11 @@ public class YoutubeApi {
             body.put("continuation", continuation);
             JSONObject r = innertube("search", body);
             parseSearchContinuation(r, page);
+            topUpSearchPage(page); // v1.0.60
             return page;
         }
         String t = type == null ? "all" : type;
+        boolean innerTubeOk = false;
         try {
             JSONObject body = clientContext();
             body.put("query", query);
@@ -1097,19 +1176,56 @@ public class YoutubeApi {
             else if ("channel".equals(t)) body.put("params", SEARCH_PARAMS_CHANNEL);
             JSONObject r = innertube("search", body);
             parseSearchFirstPage(r, page);
-            if (!page.items.isEmpty()) {
-                StartupLog.log("Tim '" + query + "' [" + t + "] -> " + page.items.size() + " ket qua (InnerTube)"
-                        + (page.continuation.isEmpty() ? "" : " + tiep"));
-                return page;
-            }
+            innerTubeOk = true;
         } catch (Exception e) {
             StartupLog.log("Tim '" + query + "' InnerTube LOI: " + e + " -> thu Invidious");
             // fall through to Invidious
         }
+        if (innerTubeOk) {
+            topUpSearchPage(page); // v1.0.60
+            if (!page.items.isEmpty()) {
+                StartupLog.log("Tim '" + query + "' [" + t + "] -> " + page.items.size() + " ket qua (InnerTube, da loc " + page.shortsDropped + " shorts)"
+                        + (page.continuation.isEmpty() ? "" : " + tiep"));
+                return page;
+            }
+            // InnerTube worked but everything was filtered out (or
+            // empty): fall through to Invidious as before.
+        }
         List<Video> inv = searchInvidious(query);
         for (Video v : inv) page.items.add(v.toJson());
+        page.shortsDropped += invidiousShortsDropped;
         page.continuation = "";
         return page;
+    }
+
+    /** v1.0.60: top up a filtered search page server-side — when
+     * fewer than 10 video items remain and a continuation token
+     * exists, fetch the next page (max 2 extra fetches per
+     * searchPage call) and merge, keeping the final token. The
+     * panel's 'N kết quả' count then reflects the filtered list
+     * without an extra round trip. A failed top-up fetch keeps
+     * what the page already has. */
+    private void topUpSearchPage(SearchPage page) {
+        int extra = 0;
+        while (extra < 2) {
+            int videos = 0;
+            for (JSONObject o : page.items) if ("video".equals(o.optString("kind"))) videos++;
+            if (videos >= 10) return;
+            if (page.continuation == null || page.continuation.isEmpty()) return;
+            try {
+                SearchPage next = new SearchPage();
+                JSONObject body = clientContext();
+                body.put("continuation", page.continuation);
+                JSONObject r = innertube("search", body);
+                parseSearchContinuation(r, next);
+                page.shortsDropped += next.shortsDropped;
+                page.items.addAll(next.items);
+                page.continuation = next.continuation;
+                extra++;
+            } catch (Exception e) {
+                return;
+            }
+        }
     }
 
     /** Search videos (compat wrapper — RemoteServer /api/search now
@@ -1430,7 +1546,24 @@ public class YoutubeApi {
         return page;
     }
 
+    /** v1.0.60: true when an Invidious search item is a Short —
+     * type "short" (when present), a /shorts/ URL, or the same
+     * <= 3:00 duration proxy as the InnerTube path. */
+    private static boolean isShortsInvidious(JSONObject o) {
+        if (o == null) return false;
+        if ("short".equalsIgnoreCase(o.optString("type"))) return true;
+        String u = o.optString("url");
+        if (u != null && u.startsWith("/shorts/")) return true;
+        long lenSec = o.optLong("lengthSeconds");
+        return lenSec > 0 && lenSec <= 180;
+    }
+
+    /** v1.0.60: Shorts dropped by the last searchInvidious call
+     * (read by searchPage for the page's shortsDropped total). */
+    private int invidiousShortsDropped = 0;
+
     private List<Video> searchInvidious(String query) throws Exception {
+        invidiousShortsDropped = 0;
         for (String host : INVIDIOUS) {
             try {
                 String s = fetchText(host + "/api/v1/search?type=video&q=" + URLEncoder.encode(query, "UTF-8"), null);
@@ -1439,6 +1572,11 @@ public class YoutubeApi {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue;
+                    // v1.0.60: drop Shorts (see isShortsInvidious).
+                    // Verified live 2026-11-29: type=video returns
+                    // only type "video" and no "url" field, so the
+                    // duration proxy is the active signal here.
+                    if (isShortsInvidious(o)) { invidiousShortsDropped++; continue; }
                     Video v = new Video();
                     v.id = o.optString("videoId");
                     v.title = o.optString("title");
