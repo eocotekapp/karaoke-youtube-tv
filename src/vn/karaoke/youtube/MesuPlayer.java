@@ -402,6 +402,21 @@ public class MesuPlayer {
         });
     }
 
+    /** v1.0.41: has the user stopped playback? If so, no automatic
+     * retry / re-prepare may start a track again (the user pressed
+     * Back / Stop / Pause — see PlayerService.userStoppedPlayback).
+     * The retry runnables are posted with a fresh Handler each time,
+     * so there is no handle to removeCallbacks — the flag check at
+     * execution time IS the cancel mechanism. Logs once per site. */
+    private boolean stoppedByUser(String what) {
+        PlayerService svc = PlayerService.getInstance();
+        if (svc != null && svc.isUserStopped()) {
+            StartupLog.log("Dung: " + currentId + " da dung, khong " + what);
+            return true;
+        }
+        return false;
+    }
+
     /** v1.0.31: the proxy half of the direct-then-proxy HLS retry.
      * Runs on the main thread (posted from onPlayerError). Drops the
      * retry when the track is no longer current — play() clears
@@ -412,6 +427,7 @@ public class MesuPlayer {
      * PLAY-ERR path (hlsProxyRetried is already true). */
     private synchronized void retryHlsViaProxy(String u) {
         if (player == null || u == null || !u.equals(hlsDirectUrl)) return;
+        if (stoppedByUser("thu proxy")) return; // v1.0.41: user stopped — never re-prepare
         // v1.0.35: a new attempt restarts the ~30 s stall clock.
         PlayerService svc = PlayerService.getInstance();
         if (svc != null) svc.resetStallPolls();
@@ -465,6 +481,7 @@ public class MesuPlayer {
      * stuck mid-retry. */
     private synchronized void retryResolveAfter403(String videoId) {
         if (player == null || videoId == null || !videoId.equals(currentId)) return;
+        if (stoppedByUser("lay link moi")) return; // v1.0.41: user stopped — stop() does NOT clear currentId, so without this a posted 403 retry would replay a stopped track
         PlayerService svc = PlayerService.getInstance();
         if (svc != null) svc.resetStallPolls();
         hlsDirectUrl = null;
@@ -568,6 +585,7 @@ public class MesuPlayer {
     private synchronized void advanceToNextCandidate(String errId, JSONArray savedCands, int failedIndex, String errLine) {
         if (player == null || savedCands == null || savedCands != trackCandidates
                 || errId == null || !errId.equals(currentId)) return;
+        if (stoppedByUser("doi ung vien")) return; // v1.0.41: user stopped — never re-prepare
         try {
             MediaSource source = null;
             int nextIndex = -1;
@@ -622,6 +640,7 @@ public class MesuPlayer {
 
     private synchronized void prepareFromCandidates(JSONObject r, JSONArray cands) {
         if (player == null) return;
+        if (stoppedByUser("phat lai")) return; // v1.0.41: the user stopped while the resolve was in flight — the posted prepare must not start playback
         // v1.0.31: a new prepare starts with no direct-HLS attempt in
         // flight; the HLS branch in buildSourceForCandidate sets
         // hlsDirectUrl when it runs.

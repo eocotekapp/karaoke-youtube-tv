@@ -741,6 +741,20 @@ public class KaraokeActivity extends Activity {
         // press used to quit the app and look like a crash): first Back
         // only warns, a second one within 2 s exits.
         if (keyCode == KeyEvent.KEYCODE_BACK) {
+            // v1.0.41: Back = exit the video. The first press used to
+            // show only a toast and never touched the player, so a
+            // pending 60 s backoff wait (v1.0.38) kept running and
+            // auto-played the next track ~1 min later (log 2026-11-29
+            // 10:01 — no Back/stop line in the log at all, which is
+            // why the cause was invisible). Now EVERY Back press
+            // pauses playback and cancels all pending auto-advance
+            // (pausePlayer -> userStoppedPlayback) and logs it; the
+            // second press within 2 s still exits the app as before.
+            try {
+                PlayerService sBack = PlayerService.getInstance();
+                if (sBack != null) sBack.pausePlayer();
+                StartupLog.log(this, "Dung: Back (activity)");
+            } catch (Throwable ignored) { }
             long now = System.currentTimeMillis();
             if (now - lastBackPressMs < 2000) return super.onKeyDown(keyCode, event);
             lastBackPressMs = now;
@@ -749,6 +763,10 @@ public class KaraokeActivity extends Activity {
         }
         PlayerService s = PlayerService.getInstance();
         if (s != null) {
+            // v1.0.41: manual next/prev go through userPlayNow (not
+            // playNow) so a manual press clears the user-stopped
+            // flag — playNow is also the auto-advance path and must
+            // not clear it.
             switch (keyCode) {
                 case KeyEvent.KEYCODE_DPAD_CENTER:
                 case KeyEvent.KEYCODE_ENTER: {
@@ -758,12 +776,12 @@ public class KaraokeActivity extends Activity {
                 }
                 case KeyEvent.KEYCODE_DPAD_RIGHT: {
                     LibraryState.Item n = s.getLibrary().next();
-                    if (n != null) s.playNow(n);
+                    if (n != null) s.userPlayNow(n);
                     return true;
                 }
                 case KeyEvent.KEYCODE_DPAD_LEFT: {
                     LibraryState.Item p = s.getLibrary().prev();
-                    if (p != null) s.playNow(p);
+                    if (p != null) s.userPlayNow(p);
                     return true;
                 }
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
@@ -774,12 +792,12 @@ public class KaraokeActivity extends Activity {
                     return true;
                 case KeyEvent.KEYCODE_MEDIA_NEXT: {
                     LibraryState.Item n = s.getLibrary().next();
-                    if (n != null) s.playNow(n);
+                    if (n != null) s.userPlayNow(n);
                     return true;
                 }
                 case KeyEvent.KEYCODE_MEDIA_PREVIOUS: {
                     LibraryState.Item p = s.getLibrary().prev();
-                    if (p != null) s.playNow(p);
+                    if (p != null) s.userPlayNow(p);
                     return true;
                 }
             }

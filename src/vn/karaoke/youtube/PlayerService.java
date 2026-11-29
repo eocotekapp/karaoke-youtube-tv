@@ -83,6 +83,23 @@ public class PlayerService extends Service {
     private int consecutiveFailures = 0;
     private boolean backoffPending = false;
     private Runnable backoffAdvance = null;
+    // v1.0.41: "user stopped" flag — the user pressed Back / Stop /
+    // Pause (or the sleep timer fired) and NO automatic playback may
+    // start again until the user plays manually. WHY: log 2026-11-29
+    // 10:01 — the user pressed the remote Back to exit a dead video
+    // (09:59:40 Source error, 10:00:00 "Cho doi 60s"), the activity
+    // Back handler only showed a toast and never cancelled the
+    // pending 60 s backoff, so the backoff fired at 10:01:00 and
+    // auto-played the next track over the home screen. Cancelling
+    // the backoff alone is not enough: the stall watchdog would
+    // re-schedule a new wait (~30 s later) and the MesuPlayer retry
+    // paths (403 re-resolve / proxy / next candidate / prepare after
+    // resolve) would re-prepare the track — so every automatic path
+    // checks this flag before it plays anything. Volatile: set on
+    // the main thread, read on the main thread (endCheck, backoff
+    // Runnable) and from MesuPlayer's posted runnables.
+    private volatile boolean userStopped = false;
+    public boolean isUserStopped() { return userStopped; }
     private final Runnable endCheck = new Runnable() {
         @Override public void run() {
             try {
@@ -93,15 +110,28 @@ public class PlayerService extends Service {
                         stallPolls = 0;
                         if (backoffPending) cancelBackoff("bai vua het");
                         consecutiveFailures = 0;
-                        StartupLog.log("Bai vua het, chuyen bai ke");
-                        LibraryState.Item n = library.next();
-                        if (n != null) playNow(n);
-                        // v1.0.24: queue over -> stop + drop the overlay
-                        // window (a black fullscreen overlay must never
-                        // sit over the home screen when nothing plays).
-                        else { stopPlayer(); if (videoOverlayAdded) hideVideoOverlay(); }
+                        // v1.0.41: the user stopped playback — never
+                        // auto-advance past an ended track either.
+                        if (userStopped) {
+                            StartupLog.log("Bai vua het — nguoi dung da dung, khong chuyen bai");
+                            stopPlayerSystem();
+                            if (videoOverlayAdded) hideVideoOverlay();
+                        } else {
+                            StartupLog.log("Bai vua het, chuyen bai ke");
+                            LibraryState.Item n = library.next();
+                            if (n != null) playNow(n);
+                            // v1.0.24: queue over -> stop + drop the overlay
+                            // window (a black fullscreen overlay must never
+                            // sit over the home screen when nothing plays).
+                            else { stopPlayerSystem(); if (videoOverlayAdded) hideVideoOverlay(); }
+                        }
                     } else if ((code == 3 || code == -1) && library != null && library.current() != null) {
-                        if (backoffPending) {
+                        if (userStopped) {
+                            // v1.0.41: the user stopped — never count
+                            // stall polls and never schedule a new
+                            // backoff wait for a stopped track.
+                            stallPolls = 0;
+                        } else if (backoffPending) {
                             // waiting out the backoff — do not count stall
                             // polls, or the ~30 s clock would fire a
                             // second advance mid-wait
@@ -120,7 +150,7 @@ public class PlayerService extends Service {
                                     StartupLog.log("Bai ket/loi, chuyen bai ke");
                                     LibraryState.Item n = library.next();
                                     if (n != null) playNow(n);
-                                    else stopPlayer();
+                                    else stopPlayerSystem(); // v1.0.41: queue over — system stop, no "Dung:" log
                                 }
                             }
                         }
@@ -168,12 +198,21 @@ public class PlayerService extends Service {
             @Override public void run() {
                 backoffPending = false;
                 backoffAdvance = null;
+                // v1.0.41: belt and braces — a backoff scheduled before
+                // the user stopped must not fire after the stop, even
+                // if cancelBackoff somehow missed it (this is the exact
+                // 2026-11-29 10:01 failure: the wait fired and played
+                // the next track after the user had exited the video).
+                if (userStopped) {
+                    StartupLog.log("Het thoi gian cho — nguoi dung da dung, khong chuyen bai");
+                    return;
+                }
                 if (failed != null && library != null && library.current() != null
                         && failed.id.equals(library.current().id)) {
                     StartupLog.log("Het thoi gian cho — chuyen bai ke");
                     LibraryState.Item n = library.next();
                     if (n != null) playNow(n);
-                    else stopPlayer();
+                    else stopPlayerSystem(); // v1.0.41: queue over — system stop, no "Dung:" log
                 } else {
                     StartupLog.log("Het thoi gian cho — bai da doi, khong chuyen nua");
                 }
@@ -196,11 +235,53 @@ public class PlayerService extends Service {
         }
     }
 
+    /** v1.0.41: the single choke point for a user-initiated stop —
+     * Back (activity or overlay), panel Stop / Pause, remote stop,
+     * sleep timer. Cancels every pending auto-advance timer, resets
+     * the stall clock and sets the flag so no automatic path
+     * (onEnded / stall watchdog / backoff / MesuPlayer retry) may
+     * play again until a manual play clears it. Logs "Dung: huy
+     * hen gio tu dong" when a pending wait is actually cancelled,
+     * so the next log read shows the stop happened. */
+    public void userStoppedPlayback(String reason) {
+        boolean hadPending = backoffPending;
+        cancelBackoff("nguoi dung dung: " + reason);
+        userStopped = true;
+        stallPolls = 0;
+        if (hadPending) StartupLog.log("Dung: huy hen gio tu dong (" + reason + ")");
+        StartupLog.log("Dung: nguoi dung da dung (" + reason + ")");
+    }
+
+    /** v1.0.41: clear the user-stopped flag on a manual play
+     * (panel play / queue tap / next-prev / resume / 360p / doi
+     * nguon / restart player). Only logs when the flag was set, so
+     * routine manual plays stay quiet. */
+    private void clearUserStopped(String reason) {
+        if (userStopped) {
+            userStopped = false;
+            StartupLog.log("Dung: phat lai (" + reason + ") — xoa co dung");
+        }
+    }
+
+    /** v1.0.41: system stop (endCheck queue-over only) — cancels a
+     * pending backoff and stops the player WITHOUT setting the
+     * user-stopped flag or logging a "Dung:" line: the queue is
+     * empty, so nothing can auto-play anyway, and logging "nguoi
+     * dung da dung" when the user did nothing would poison the
+     * log for the next diagnosis. */
+    private void stopPlayerSystem() {
+        cancelBackoff("het hang doi");
+        playerAction("stop", new Runnable() {
+            @Override public void run() { if (player != null) player.stop(); }
+        });
+    }
+
     /** v1.0.38: manual play from the panel — cancels any pending
      * backoff wait first, then plays. The auto-advance paths
      * (endCheck, the backoff Runnable itself) call playNow()
      * directly and must NOT cancel. */
     public void userPlayNow(LibraryState.Item it) {
+        clearUserStopped("phat thu cong"); // v1.0.41: manual play clears the user-stopped flag
         cancelBackoff("phat thu cong");
         playNow(it);
     }
@@ -394,18 +475,19 @@ public class PlayerService extends Service {
     /** v1.0.26 wrappers — the only player mutations the HTTP layer and the
      * service internals use. Null-safe; each logs through playerAction. */
     public void pausePlayer() {
-        cancelBackoff("tam dung"); // v1.0.38: user intervened — no auto-advance after a pause
+        userStoppedPlayback("tam dung"); // v1.0.41: user intervened — cancel every pending auto-advance AND set the flag, so no automatic path (backoff / stall watchdog / MesuPlayer retry) may restart playback after a pause
         playerAction("pause", new Runnable() {
             @Override public void run() { if (player != null) player.pause(); }
         });
     }
     public void resumePlayer() {
+        clearUserStopped("resume"); // v1.0.41: the user pressed play again — manual play clears the flag
         playerAction("resume", new Runnable() {
             @Override public void run() { if (player != null) player.resume(); }
         });
     }
     public void stopPlayer() {
-        cancelBackoff("dung phat"); // v1.0.38: a stopped player must never be re-started by a pending advance
+        userStoppedPlayback("dung phat"); // v1.0.41: a stopped player must never be re-started by a pending advance — cancels the wait AND sets the flag (v1.0.38 only cancelled the wait)
         playerAction("stop", new Runnable() {
             @Override public void run() { if (player != null) player.stop(); }
         });
@@ -426,6 +508,7 @@ public class PlayerService extends Service {
      * itag 18 candidate). Routed through playerAction like playNow. */
     public void playCandidates(final LibraryState.Item it, final org.json.JSONArray cands) {
         if (it == null || cands == null) return;
+        clearUserStopped("phat 360p"); // v1.0.41: manual fix — manual play clears the flag
         cancelBackoff("phat 360p"); // v1.0.38: manual fix — skip the wait at once
         final String title = it.title == null ? "" : it.title;
         playerAction("play360", new Runnable() {
@@ -441,6 +524,7 @@ public class PlayerService extends Service {
      * advance itself. */
     public boolean nextCandidate() {
         if (player == null) return false;
+        clearUserStopped("doi nguon"); // v1.0.41: manual fix — manual play clears the flag
         cancelBackoff("doi nguon"); // v1.0.38: manual fix — skip the wait at once
         final boolean[] ok = new boolean[1];
         playerAction("nextsource", new Runnable() {
@@ -460,6 +544,7 @@ public class PlayerService extends Service {
     public boolean restartPlayer() {
         final LibraryState.Item cur = library == null ? null : library.current();
         if (cur == null || player == null) return false;
+        clearUserStopped("khoi dong lai trinh phat"); // v1.0.41: manual fix — manual play clears the flag
         cancelBackoff("khoi dong lai trinh phat"); // v1.0.38: manual fix — skip the wait at once
         final String id = cur.id;
         final String title = cur.title == null ? "" : cur.title;
