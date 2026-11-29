@@ -104,3 +104,193 @@ chứng log hoặc đo mạng đi kèm.
   100 lượt đăng nhập — đủ dùng cá nhân, muốn nhiều người dùng phải làm xác minh
   với Google.
 - WARP đang tắt: đổi IP qua WARP chưa dùng được trên box (chết ngầm, mục 1.5).
+
+## 5. Source kèm theo (code thật trong repo)
+
+Mục này trích đúng code đang chạy trên bản v1.0.61 (commit e38bb03c trở đi).
+Đường dẫn tính từ gốc repo `eocotekapp/karaoke-youtube-tv`.
+
+### 5.1. Ghim IPv4 — `src/vn/karaoke/youtube/Ipv4FirstDns.java` (toàn bộ file)
+
+```java
+public final class Ipv4FirstDns implements Dns {
+    public static final Ipv4FirstDns INSTANCE = new Ipv4FirstDns();
+
+    @Override
+    public List<InetAddress> lookup(String hostname) throws UnknownHostException {
+        List<InetAddress> all = Dns.SYSTEM.lookup(hostname);
+        if (all == null || all.isEmpty()) return all;
+        List<InetAddress> v4 = new ArrayList<InetAddress>();
+        List<InetAddress> rest = new ArrayList<InetAddress>();
+        for (InetAddress a : all) {
+            if (a instanceof Inet4Address) v4.add(a);
+            else rest.add(a);
+        }
+        if (v4.isEmpty()) return all; // host chỉ có IPv6 thì giữ nguyên
+        v4.addAll(rest);
+        return v4;
+    }
+}
+```
+
+Nối vào client dùng chung trong `src/vn/karaoke/youtube/HttpClients.java`:
+
+```java
+c = new OkHttpClient.Builder()
+        .dns(Ipv4FirstDns.INSTANCE)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+```
+
+Client này dùng cho YoutubeApi, ExoPlayer (qua `MesuOkHttpDataSource`) và
+proxy `/stream` — tức là mọi đường đi của YouTube đều qua 1 IP duy nhất.
+
+### 5.2. Thang resolve — `src/vn/karaoke/youtube/YoutubeApi.java`
+
+Thứ tự trong `resolveInner(videoId, fullLadder)`:
+
+1. **Đăng nhập trước** (`resolveSignedIn` — WEB rồi TVHTML5): ứng viên của nó
+   xếp lên đầu. Hỏng thì không sao — thang dưới chạy y như cũ, và ứng viên
+   đăng nhập mà phát lỗi thì vẫn rớt xuống visionos/invidious lúc phát
+   ("NEVER fails a song because sign-in exists").
+2. **VISIONOS HLS** (đường lặng — `resolveVisionosPlayer`, client VISIONOS,
+   UA Safari).
+3. **ANDROID** (player thường) → **Invidious HLS** → **progressive**
+   (itag 22/18/37/59, mp4 trực tiếp) cuối cùng.
+4. `fullLadder = true` (lúc thử lại sau 403) thì bỏ qua đường lặng và chạy
+   hết thang.
+
+Thử lại sau 403 — `src/vn/karaoke/youtube/MesuPlayer.java`
+(`onPlayerError`, tối đa 3 lần/bài, mỗi lần chạy hết thang chứ không thử lại
+đúng URL đã chết):
+
+```java
+if (!hlsPlayedOnce && hls403RetryCount < 3 && isHttp403(error)) {
+    hls403RetryCount++;
+    // ... re-resolve với FULL ladder (không phải thử lại URL cũ)
+}
+```
+
+### 5.3. WARP tự kiểm tra đường ra — `src/vn/karaoke/youtube/WarpManager.java`
+
+Một lần probe là 1 GET nhỏ tới `api.ipify.org` qua tunnel (5 giây nối + 5 giây
+đọc), trả về IP ra ngoài, hoặc null nếu không có gì trả lại:
+
+```java
+private String probeEgressIp() {
+    c = (HttpURLConnection) new URL("https://api.ipify.org").openConnection();
+    c.setConnectTimeout(5000);
+    c.setReadTimeout(5000);
+    if (c.getResponseCode() == 200) { /* đọc IP, trả về */ }
+    return null;
+}
+```
+
+Kiểm chứng sau khi tunnel báo UP — thử tối đa 3 lần (~15 giây), hỏng thì coi
+như tunnel chết (tự tắt WARP, không tin chữ UP):
+
+```java
+private String verifyEgressSync() {
+    for (int i = 0; i < 3; i++) {
+        String ip = probeEgressIp();
+        if (ip != null) return ip;
+        StartupLog.log("WARP: kiem tra egress lan " + (i + 1) + "/3 khong co tra loi");
+    }
+    return null;
+}
+```
+
+Ngoài ra còn watchdog 60 giây khi WARP đang bật: probe hỏng liên tiếp thì
+tự tắt.
+
+### 5.4. Đăng nhập bằng mã TV qua relay — `src/vn/karaoke/youtube/DeviceAuth.java`
+
+App **không bao giờ** chứa secret. Xin mã đi thẳng tới Google (không cần
+secret), đổi mã và làm mới token đi qua Worker bằng JSON:
+
+```java
+public static final String DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code";
+public static final String WORKER_BASE = "https://karaoke-auth.tracthong2001.workers.dev";
+public static final String WORKER_EXCHANGE_URL = WORKER_BASE + "/exchange";
+public static final String WORKER_REFRESH_URL = WORKER_BASE + "/refresh";
+
+/** Body đổi mã: chỉ {"device_code": ...} — Worker tự thêm client_id +
+ *  client_secret + grant_type ở phía server. */
+public static String exchangeRequestBody(String deviceCode) {
+    return new JSONObject().put("device_code", deviceCode == null ? "" : deviceCode).toString();
+}
+
+/** Body làm mới token: chỉ {"refresh_token": ...}. */
+public static String refreshRequestBody(String refreshToken) {
+    return new JSONObject().put("refresh_token", refreshToken == null ? "" : refreshToken).toString();
+}
+```
+
+### 5.5. Relay Cloudflare — `worker/karaoke-auth.js` (toàn bộ file)
+
+```javascript
+const CLIENT_ID = '356196218257-ibrhnp7e1c93l641g6g0um3h0ncdrgdr.apps.googleusercontent.com';
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+
+async function googleToken(params) {
+  const body = new URLSearchParams(params);
+  const r = await fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  const text = await r.text();
+  return new Response(text, {
+    status: r.status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
+      return new Response(JSON.stringify({
+        ok: true,
+        service: 'karaoke-auth',
+        secret_configured: Boolean(env.GOOGLE_CLIENT_SECRET),
+      }), { headers: { 'Content-Type': 'application/json' } });
+    }
+    if (request.method !== 'POST') {
+      return new Response(JSON.stringify({ error: 'method_not_allowed' }), { status: 405 });
+    }
+    let data = {};
+    try { data = await request.json(); }
+    catch { return new Response(JSON.stringify({ error: 'invalid_request' }), { status: 400 }); }
+    if (!env.GOOGLE_CLIENT_SECRET) {
+      return new Response(JSON.stringify({ error: 'server_error',
+        error_description: 'client secret not configured' }), { status: 500 });
+    }
+    if (url.pathname === '/exchange') {
+      if (!data.device_code) return new Response(JSON.stringify(
+        { error: 'invalid_request', error_description: 'missing device_code' }), { status: 400 });
+      return googleToken({
+        client_id: CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        device_code: data.device_code,
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+      });
+    }
+    if (url.pathname === '/refresh') {
+      if (!data.refresh_token) return new Response(JSON.stringify(
+        { error: 'invalid_request', error_description: 'missing refresh_token' }), { status: 400 });
+      return googleToken({
+        client_id: CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        refresh_token: data.refresh_token,
+        grant_type: 'refresh_token',
+      });
+    }
+    return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+  },
+};
+```
+
+Secret chỉ nằm trong biến mã hóa `GOOGLE_CLIENT_SECRET` của Worker — không có
+trong file này, không có trong app, không có trong repo, không có trong chat.
