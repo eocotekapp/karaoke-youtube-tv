@@ -10,6 +10,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 
 /**
  * v1.0.42: status callback for PackageInstaller session installs.
@@ -45,6 +47,14 @@ import android.os.Build;
  * (d) never leaves a stale confirm behind: terminal outcomes clear
  * the pending flag, and the activity retry refuses a version this
  * build already has or a stale (10+ min) intent.
+ * v1.0.48: (1) was a lie — startActivity() does NOT throw when
+ * Android silently drops the start, so the code recorded
+ * "confirm-started" while no installer screen ever appeared (the
+ * v1.0.47 install sat wedged exactly like this). The receiver now
+ * verifies ~2 s later whether the installer is really in the
+ * foreground and posts the full-screen notification when it is not
+ * (skipped when the install already finished). Paths (1)-(3) and
+ * the pending flag are otherwise untouched.
  * Only the package name of the confirmation intent's target is ever
  * logged — never any window content.
  */
@@ -123,6 +133,36 @@ public class InstallStatusReceiver extends BroadcastReceiver {
                     if (!started && !foreground) {
                         postConfirmNotification(context, confirm);
                     }
+                    // v1.0.48: startActivity() does NOT throw when
+                    // Android silently drops the start — started==true
+                    // is a LIE in that case (proven live 2026-11-29:
+                    // v1.0.47 sat "confirm-started" with no installer
+                    // screen on the TV and the pending flag blocking
+                    // every later promptInstall). Verify ~2 s later
+                    // whether the installer activity REALLY came to
+                    // the foreground; if it did not (and the confirm
+                    // is still pending — i.e. the install did not
+                    // already finish), post the full-screen
+                    // notification, the BAL-exempt path the user can
+                    // tap. The pending-flag / onResume retry logic
+                    // is untouched — this only makes path (1) honest.
+                    final Context appCtx = context.getApplicationContext();
+                    final Intent confirmFinal = confirm;
+                    final String targetPkgFinal = targetPkg;
+                    final int codeFinal = code;
+                    new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                        @Override public void run() {
+                            try {
+                                if (!UpdateChecker.isConfirmPendingFresh(appCtx, codeFinal)) return;
+                                if (isPackageForeground(appCtx, targetPkgFinal)) {
+                                    StartupLog.log("Cap nhat: man hinh xac nhan da mo");
+                                    return;
+                                }
+                                StartupLog.log("Cap nhat: man hinh xac nhan chua mo sau 2s — gui thong bao");
+                                postConfirmNotification(appCtx, confirmFinal);
+                            } catch (Throwable ignored) { }
+                        }
+                    }, 2000);
                     break;
                 }
                 case PackageInstaller.STATUS_SUCCESS:
@@ -187,12 +227,31 @@ public class InstallStatusReceiver extends BroadcastReceiver {
         return false;
     }
 
+    /** v1.0.48: true when the given package currently owns a
+     * FOREGROUND process (its activity is on top). Used to verify
+     * the installer really opened after the confirm start — a
+     * merely VISIBLE process does not count. */
+    private static boolean isPackageForeground(Context context, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            for (ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses()) {
+                if (p == null || p.processName == null) continue;
+                if (p.processName.equals(pkg) || p.processName.startsWith(pkg + ":")) {
+                    return p.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
     /** Full-screen-intent notification carrying the install-confirm
      * intent — the BAL-exempt path when the app is in the background.
      * The PendingIntent here is an ACTIVITY intent that needs no
      * fill-in, so FLAG_IMMUTABLE is correct for it (unlike the
      * PackageInstaller status PendingIntent). */
-    private void postConfirmNotification(Context context, Intent confirm) {
+    private static void postConfirmNotification(Context context, Intent confirm) {
         try {
             NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;

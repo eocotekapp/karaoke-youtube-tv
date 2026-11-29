@@ -880,7 +880,10 @@ public class YoutubeApi {
                 // progressive mp4 first: itag 22 (720p), 18 (360p), 37, 59
                 JSONArray fmts = sd.optJSONArray("formats");
                 if (fmts != null) {
-                    int[] prefer = {22, 18, 37, 59, 43};
+                    // v1.0.48: the preferred height comes first
+                    // (VideoQuality.progressivePreference — "auto" keeps
+                    // the historical {22, 18, 37, 59, 43} order).
+                    int[] prefer = VideoQuality.progressivePreference();
                     for (int want : prefer) {
                         for (int i = 0; i < fmts.length(); i++) {
                             JSONObject f = fmts.optJSONObject(i);

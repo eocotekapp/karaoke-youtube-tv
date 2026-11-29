@@ -335,6 +335,13 @@ public class UpdateChecker {
             StartupLog.log("Cap nhat: tat (tu cap nhat dang tat)");
             return;
         }
+        // v1.0.48: a confirm may already be waiting — check BEFORE
+        // stamping state="checking" / recordStep("checking"), or
+        // /api/update/status lies about the waiting confirm every
+        // minute (the stamp below used to run first, then this guard
+        // returned early and left state stuck at "checking" while the
+        // install waited). Nothing else in doCheck changes.
+        if (isConfirmPendingFresh(ctx, pendingInstallCode(ctx))) return;
         // Mark the attempt now so the watchdog cannot fire a second check
         // while this one runs; on failure the stamp is moved back so the
         // next attempt comes in 30 min instead of 1 min (see fail()).
@@ -356,11 +363,9 @@ public class UpdateChecker {
         if (code <= 0 || apkUrl == null || apkUrl.isEmpty()) { fail("version.json thieu truong"); return; }
         int own = ownVersionCode(ctx);
         if (code <= own) {
-            // v1.0.46: an uploaded APK may be mid-install (confirm
-            // waiting) while version.json still announces an older
-            // version — do NOT clobber available/state every minute
-            // or /api/update/status would lie about the install.
-            if (isConfirmPendingFresh(ctx, pendingInstallCode(ctx))) return;
+            // v1.0.48: the confirm guard moved to the top of doCheck
+            // (before the "checking" stamp) — it used to live here,
+            // after the stamp had already lied about the install.
             available = false;
             remoteCode = 0;
             remoteName = "";

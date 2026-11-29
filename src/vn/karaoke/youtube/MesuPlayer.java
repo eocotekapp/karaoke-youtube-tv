@@ -60,6 +60,14 @@ public class MesuPlayer {
     private volatile long lastDurMs = 0;
     private volatile int lastVideoW = 0;
     private volatile int lastVideoH = 0;
+    /** v1.0.48: real frame rate of the current track (rounded, 0 when
+     * unknown), from getVideoFormat().frameRate — refreshed by the
+     * same main-thread poller as the size above, so /api/state can
+     * report the REAL quality ("1080p60") instead of the setting. */
+    private volatile int lastVideoFps = 0;
+    /** v1.0.48: the track selector, kept so applyQuality() can change
+     * the quality constraints live (was a local in ensurePlayer). */
+    private DefaultTrackSelector trackSelector;
     private android.os.Handler posHandler;
     private final Runnable posPoll = new Runnable() {
         @Override public void run() {
@@ -75,6 +83,10 @@ public class MesuPlayer {
                             lastVideoW = player.getVideoSize().width;
                             lastVideoH = player.getVideoSize().height;
                         }
+                    } catch (Exception ignored) { }
+                    try { // v1.0.48: real frame rate for the quality label
+                        com.google.android.exoplayer2.Format vf = player.getVideoFormat();
+                        if (vf != null && vf.frameRate > 0) lastVideoFps = Math.round(vf.frameRate);
                     } catch (Exception ignored) { }
                 }
             } catch (Exception ignored) { }
@@ -175,7 +187,10 @@ public class MesuPlayer {
     private volatile JSONArray trackCandidates = null;
     private volatile int trackCandIndex = 0;
 
-    public MesuPlayer(Context ctx) { this.ctx = ctx.getApplicationContext(); }
+    public MesuPlayer(Context ctx) {
+        this.ctx = ctx.getApplicationContext();
+        VideoQuality.init(ctx); // v1.0.48: mirror the saved quality before any resolve
+    }
 
     /** v1.0.34: one-line cause detail for a PlaybackException — the
      * ExoPlaybackException type (SOURCE/RENDERER/UNEXPECTED/REMOTE),
@@ -229,10 +244,18 @@ public class MesuPlayer {
         // a 1080p60 segment (log 2026-11-28 07:06) but the user explicitly
         // wants 60fps, so NO frame-rate cap. 12 Mbps keeps 1080p60
         // selectable (YouTube 1080p60 variants run ~8-12 Mbps). Max 1080p.
-        DefaultTrackSelector trackSelector = new DefaultTrackSelector(ctx);
-        trackSelector.setParameters(trackSelector.buildUponParameters()
-                .setMaxVideoSize(1920, 1080)
-                .setMaxVideoBitrate(12000000));
+        // v1.0.48: the caps now come from the quality setting
+        // (VideoQuality, default "1080p60") — same 1080p / 12 Mbps
+        // ceiling when the setting is "auto" or "1080p60".
+        // v1.0.48: HLS segment fetching — every manifest, variant
+        // playlist and segment goes through the factories below
+        // (DIRECT_SAFARI_FACTORY first, PROXY_HTTP_FACTORY on retry).
+        // THIS is the one obvious place a future per-chunk limit
+        // plugs in (the user's "video băm nhỏ 6MB" idea is still
+        // unconfirmed — no chunking is implemented here, just the
+        // single choke point so it can be added in a small follow-up).
+        trackSelector = new DefaultTrackSelector(ctx);
+        trackSelector.setParameters(VideoQuality.selectorParams(VideoQuality.get(ctx)));
         player = new ExoPlayer.Builder(ctx)
                 .setTrackSelector(trackSelector)
                 .setSeekBackIncrementMs(10000)
@@ -257,7 +280,16 @@ public class MesuPlayer {
             }
             @Override public void onVideoSizeChanged(VideoSize videoSize) {
                 lastVideoW = videoSize.width; lastVideoH = videoSize.height;
-                StartupLog.log("Video: " + videoSize.width + "x" + videoSize.height);
+                // v1.0.48: real frame rate + real-quality log line
+                // ("Video: 1920x1080p60"). The fps suffix is "" for
+                // 24/30fps, so the old "Video: 640x360" shape is kept.
+                float fps = 0;
+                try {
+                    com.google.android.exoplayer2.Format vf = player.getVideoFormat();
+                    if (vf != null && vf.frameRate > 0) { fps = vf.frameRate; lastVideoFps = Math.round(fps); }
+                } catch (Exception ignored) { }
+                StartupLog.log("Video: " + videoSize.width + "x" + videoSize.height
+                        + VideoQuality.fpsSuffix(fps));
             }
             @Override public void onPlayerError(PlaybackException error) {
                 // v1.0.37 (403): a pre-first-frame HTTP 403 (manifest URL
@@ -682,6 +714,28 @@ public class MesuPlayer {
     }
     /** Volume 0-100 for /api/state (the Gathin panel slider). */
     public int getVolumePercent() { return Math.round(lastVolume * 100f); }
+    /** v1.0.48: apply a quality choice live — persists the setting
+     * and re-points the track selector on the main thread (HLS ABR
+     * re-selects variants without a re-resolve). Safe to call from a
+     * pool thread; a not-yet-created player picks the setting up in
+     * ensurePlayer(). */
+    public void applyQuality(final String quality) {
+        if (!VideoQuality.isValid(quality)) return;
+        VideoQuality.set(ctx, quality);
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (trackSelector != null) trackSelector.setParameters(VideoQuality.selectorParams(quality));
+                } catch (Exception ignored) { }
+            }
+        });
+    }
+    /** v1.0.48: real playback size / frame rate / quality label for
+     * /api/state (the panel shows the label, never the setting). */
+    public int getVideoWidth() { return lastVideoW; }
+    public int getVideoHeight() { return lastVideoH; }
+    public int getVideoFps() { return lastVideoFps; }
+    public String getVideoQuality() { return VideoQuality.label(lastVideoW, lastVideoH, lastVideoFps); }
     public synchronized void seekTo(long ms) { if (player != null) player.seekTo(ms); }
     public synchronized void release() {
         if (posHandler != null) posHandler.removeCallbacks(posPoll); // v1.0.32

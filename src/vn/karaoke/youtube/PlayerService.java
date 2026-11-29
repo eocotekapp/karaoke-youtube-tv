@@ -503,6 +503,15 @@ public class PlayerService extends Service {
         });
     }
 
+    /** v1.0.48: apply a quality choice live (panel Settings). The
+     * setting is persisted first, then the track selector is
+     * re-pointed on the main thread — see MesuPlayer.applyQuality. */
+    public void applyQuality(final String q) {
+        playerAction("quality", new Runnable() {
+            @Override public void run() { if (player != null) player.applyQuality(q); }
+        });
+    }
+
     /** v1.0.37: play a GIVEN candidate list (manual "Phát bản 360p"
      * fix button — the caller resolved first and kept only the
      * itag 18 candidate). Routed through playerAction like playNow. */
