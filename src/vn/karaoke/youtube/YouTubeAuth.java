@@ -547,18 +547,23 @@ public class YouTubeAuth {
 
     /** Attach Cookie + SAPISIDHASH + Origin headers to an InnerTube call.
      * No-op when signed out. Never logs cookie values. */
-    public void applyAuthHeaders(java.net.HttpURLConnection c) {
+    /** v1.0.50: OkHttp variant of applyAuthHeaders — same Cookie +
+     * SAPISIDHASH + Origin headers on a Request.Builder. The old
+     * HttpURLConnection overload is gone: YoutubeApi moved to the
+     * shared OkHttp client (Ipv4FirstDns) and this was its only
+     * caller. */
+    public void applyAuthHeaders(okhttp3.Request.Builder b) {
         SessionSource s = session;
         if (s == null || !s.isSignedIn()) return;
         String cookies = s.cookieHeader();
         if (cookies == null || cookies.isEmpty()) return;
         try {
-            c.setRequestProperty("Cookie", cookies);
+            b.header("Cookie", cookies);
             String hash = sapisidHashHeader(s.sapisid());
-            if (hash != null) c.setRequestProperty("Authorization", hash);
-            c.setRequestProperty("X-Origin", SAPISID_ORIGIN);
-            c.setRequestProperty("X-Goog-AuthUser", "0");
-            c.setRequestProperty("X-Youtube-Bootstrap-Logged-In", "true");
+            if (hash != null) b.header("Authorization", hash);
+            b.header("X-Origin", SAPISID_ORIGIN);
+            b.header("X-Goog-AuthUser", "0");
+            b.header("X-Youtube-Bootstrap-Logged-In", "true");
         } catch (Exception ignored) { }
     }
 

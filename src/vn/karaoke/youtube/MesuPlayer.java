@@ -9,6 +9,7 @@ import com.google.android.exoplayer2.ExoPlayer;
 import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.Player;
+import com.google.android.exoplayer2.ext.okhttp.OkHttpDataSource;
 import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.dash.DashMediaSource;
@@ -16,7 +17,6 @@ import com.google.android.exoplayer2.source.hls.HlsMediaSource;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DataSpec;
-import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
 import com.google.android.exoplayer2.upstream.HttpDataSource;
 import com.google.android.exoplayer2.video.VideoSize;
 import org.json.JSONArray;
@@ -98,7 +98,7 @@ public class MesuPlayer {
      * — must ALL go through the local /stream proxy (the proven path:
      * RemoteServer.proxyStream forwards Range and streams bytes).
      * ExoPlayer's HlsMediaSource fetches every one of those through its
-     * DataSource.Factory, so this small DefaultHttpDataSource subclass
+     * DataSource.Factory, so this small OkHttpDataSource subclass
      * rewrites ANY URI it is asked to open to the proxy URL. Manifest
      * contents are NOT rewritten. getUri() still returns the ORIGINAL
      * URI so ExoPlayer resolves relative URIs against the real playlist
@@ -113,12 +113,14 @@ public class MesuPlayer {
      * absolute googlevideo segment URIs — all three load kinds hit
      * this factory. v1.0.31: used ONLY by the one-shot direct->proxy
      * HLS retry (retryHlsViaProxy); the first HLS attempt is direct
-     * via DIRECT_SAFARI_FACTORY. */
+     * via DIRECT_SAFARI_FACTORY. v1.0.50: OkHttpDataSource (shared
+     * Ipv4FirstDns client) instead of DefaultHttpDataSource, so the
+     * proxy fetch uses the same IPv4-first stack as the mint. */
     private static final String PROXY_PREFIX = "http://127.0.0.1:8792/stream?u=";
-    private static class ProxyHttpDataSource extends DefaultHttpDataSource {
+    private static class ProxyOkHttpDataSource extends OkHttpDataSource {
         private Uri originalUri;
-        ProxyHttpDataSource() {
-            super(YoutubeApi.UA, 15000, 30000, true, new HttpDataSource.RequestProperties());
+        ProxyOkHttpDataSource() {
+            super(HttpClients.youtubeCallFactory(), YoutubeApi.UA);
         }
         @Override
         public long open(DataSpec dataSpec) throws HttpDataSource.HttpDataSourceException {
@@ -138,7 +140,7 @@ public class MesuPlayer {
         }
     }
     private static final DataSource.Factory PROXY_HTTP_FACTORY = new DataSource.Factory() {
-        @Override public DataSource createDataSource() { return new ProxyHttpDataSource(); }
+        @Override public DataSource createDataSource() { return new ProxyOkHttpDataSource(); }
     };
 
     /** v1.0.31: direct HLS loads use the ORIGINAL Gathin factory —
@@ -147,12 +149,12 @@ public class MesuPlayer {
      * Safari UA, cross-protocol redirects on, connect 15s, read 30s)
      * and NO proxy rewrite. The proxy (PROXY_HTTP_FACTORY above)
      * is only the second attempt — see onPlayerError +
-     * retryHlsViaProxy. */
-    private static final HttpDataSource.Factory DIRECT_SAFARI_FACTORY = new DefaultHttpDataSource.Factory()
-            .setUserAgent(YoutubeApi.VISIONOS_UA)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15000)
-            .setReadTimeoutMs(30000);
+     * retryHlsViaProxy. v1.0.50: OkHttpDataSource on the shared
+     * Ipv4FirstDns client (same UA, same timeouts — the client
+     * carries 15 s connect / 30 s read — and OkHttp follows
+     * redirects, including cross-protocol, by default). */
+    private static final HttpDataSource.Factory DIRECT_SAFARI_FACTORY = new OkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
+            .setUserAgent(YoutubeApi.VISIONOS_UA);
 
     /** v1.0.31: direct-then-proxy HLS retry state (per track).
      * hlsDirectUrl = the raw manifest URL of the current direct-HLS
@@ -245,9 +247,14 @@ public class MesuPlayer {
 
     public synchronized void ensurePlayer() {
         if (player != null) return;
-        HttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                .setUserAgent(YoutubeApi.UA)
-                .setAllowCrossProtocolRedirects(true);
+        // v1.0.50: OkHttp (shared Ipv4FirstDns client) — the old
+        // DefaultHttpDataSource factory here was never wired into
+        // the player; the real factories are DIRECT_SAFARI_FACTORY /
+        // PROXY_HTTP_FACTORY (HLS) and the one in
+        // buildSourceForCandidate (progressive/DASH). Kept as the
+        // same shape so a future media-source factory plugs in here.
+        HttpDataSource.Factory http = new OkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
+                .setUserAgent(YoutubeApi.UA);
         // v1.0.17: 1080p60 by user demand — the FPT Play 650 did die once on
         // a 1080p60 segment (log 2026-11-28 07:06) but the user explicitly
         // wants 60fps, so NO frame-rate cap. 12 Mbps keeps 1080p60
@@ -634,9 +641,11 @@ public class MesuPlayer {
         }
         // Route through the local /stream proxy when the URL is a manifest
         // or when direct playback is blocked (CORS/403 on googlevideo).
-        HttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                .setUserAgent(YoutubeApi.UA)
-                .setAllowCrossProtocolRedirects(true);
+        // v1.0.50: OkHttp on the shared Ipv4FirstDns client — the
+        // progressive file URL was minted over IPv4-first DNS, so its
+        // fetch must use the same stack.
+        HttpDataSource.Factory http = new OkHttpDataSource.Factory(HttpClients.youtubeCallFactory())
+                .setUserAgent(YoutubeApi.UA);
         String playUrl = url;
         if (url.contains("manifest") || url.contains(".m3u8") || url.contains("googlevideo.com")) {
             playUrl = "http://127.0.0.1:8792/stream?u=" +

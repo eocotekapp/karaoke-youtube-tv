@@ -15,10 +15,8 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Local HTTP control server on port 8792. ServerSocket + HttpURLConnection +
+ * Local HTTP control server on port 8792. ServerSocket + OkHttp +
  * org.json only. Both HTML pages are string constants (no assets folder).
  * Clean rewrite from the behaviour spec.
  *
@@ -1224,6 +1222,9 @@ public class RemoteServer {
                     }
                     o.put("candidates", cl.length());
                     o.put("candidateList", cl);
+                    // v1.0.50: family of the ip= in the first
+                    // box-minted HLS manifest ("v4"/"v6"/"none").
+                    o.put("ipFamily", ra.getLastManifestIpFamily());
                     sendJson(out, o);
                 } catch (Exception e) {
                     String m = e.getMessage();
@@ -1231,6 +1232,7 @@ public class RemoteServer {
                     JSONObject o = new JSONObject().put("ok", false).put("videoId", id)
                             .put("error", m == null ? "resolve failed" : m);
                     if (ra != null) o.put("attempts", ra.getResolveAttempts());
+                    if (ra != null) o.put("ipFamily", ra.getLastManifestIpFamily());
                     sendJson(out, o);
                 }
                 return;
@@ -1435,38 +1437,49 @@ public class RemoteServer {
         }
     }
 
-    /** Proxy a remote media URL (manifests / .m3u8 / googlevideo) with Range passthrough. */
+    /** Proxy a remote media URL (manifests / .m3u8 / googlevideo) with Range passthrough.
+     * v1.0.50: over the shared OkHttp client (Ipv4FirstDns) — the
+     * proxied URL was minted over IPv4-first DNS, so the proxy's own
+     * fetch must use the same stack, or the segment 403s exactly
+     * like a direct fetch would. Same wire behaviour as before:
+     * same status line, Content-Type / Content-Length /
+     * Content-Range passthrough, Range forwarded, body streamed
+     * (error bodies included). */
     private void proxyStream(String urlStr, Map<String, String> headers, OutputStream out) throws Exception {
         if (urlStr == null || urlStr.isEmpty()) {
             send(out, 400, "text/plain", "missing u".getBytes("UTF-8"));
             return;
         }
-        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(30000);
-        c.setRequestProperty("User-Agent", YoutubeApi.UA);
+        okhttp3.Request.Builder rb = new okhttp3.Request.Builder().url(urlStr)
+                .header("User-Agent", YoutubeApi.UA);
         String range = headers.get("range");
-        if (range != null) c.setRequestProperty("Range", range);
-        int code = c.getResponseCode();
-        String ct = c.getContentType();
-        if (ct == null) ct = "application/octet-stream";
-        long len = c.getContentLengthLong();
-        StringBuilder head = new StringBuilder();
-        head.append("HTTP/1.1 ").append(code).append(" OK\r\n");
-        head.append("Content-Type: ").append(ct).append("\r\n");
-        if (len >= 0) head.append("Content-Length: ").append(len).append("\r\n");
-        String cr = c.getHeaderField("Content-Range");
-        if (cr != null) head.append("Content-Range: ").append(cr).append("\r\n");
-        head.append("Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
-        out.write(head.toString().getBytes("UTF-8"));
-        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-        if (in != null) {
-            byte[] buf = new byte[32 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            in.close();
+        if (range != null) rb.header("Range", range);
+        okhttp3.Response resp = HttpClients.youtube().newCall(rb.build()).execute();
+        try {
+            int code = resp.code();
+            String ct = resp.header("Content-Type");
+            if (ct == null) ct = "application/octet-stream";
+            okhttp3.ResponseBody rb2 = resp.body();
+            long len = rb2 == null ? -1 : rb2.contentLength();
+            StringBuilder head = new StringBuilder();
+            head.append("HTTP/1.1 ").append(code).append(" OK\r\n");
+            head.append("Content-Type: ").append(ct).append("\r\n");
+            if (len >= 0) head.append("Content-Length: ").append(len).append("\r\n");
+            String cr = resp.header("Content-Range");
+            if (cr != null) head.append("Content-Range: ").append(cr).append("\r\n");
+            head.append("Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+            out.write(head.toString().getBytes("UTF-8"));
+            if (rb2 != null) {
+                InputStream in = rb2.byteStream();
+                byte[] buf = new byte[32 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                in.close();
+            }
+            out.flush();
+        } finally {
+            resp.close();
         }
-        out.flush();
     }
 
     // ================= embedded pages =================

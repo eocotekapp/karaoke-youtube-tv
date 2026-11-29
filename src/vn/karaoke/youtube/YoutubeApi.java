@@ -2,12 +2,6 @@ package vn.karaoke.youtube;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.List;
@@ -100,6 +94,42 @@ public class YoutubeApi {
         return mm.find() ? mm.group(1) : "";
     }
 
+    /** v1.0.50: the address family of the ip= embedded in a YouTube
+     * manifest/segment URL — "v4" (dotted quads), "v6" (contains ':')
+     * or "none" (no ip= param). Segment URLs are bound to that IP,
+     * so the family tells whether the mint and the fetch used the
+     * same stack. */
+    public static String manifestIpFamily(String url) {
+        if (url == null) return "none";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("/ip/([^/]+)/").matcher(url);
+        if (!m.find()) return "none";
+        String ip = m.group(1);
+        try { ip = java.net.URLDecoder.decode(ip, "UTF-8"); } catch (Exception ignored) { }
+        return ip.contains(":") ? "v6" : "v4";
+    }
+
+    private static String manifestHost(String url) {
+        if (url == null) return "";
+        try { return new java.net.URL(url).getHost(); } catch (Exception ignored) { return ""; }
+    }
+
+    /** Family of the ip= in the FIRST box-minted HLS manifest of this
+     * resolve ("v4"/"v6"/"none"). First wins; reset at the start of
+     * resolve(). Read by /api/resolve/test. Invidious manifests are
+     * NOT counted — their ip= is the Invidious server's, not the
+     * box's. */
+    private volatile String lastManifestIpFamily = "none";
+
+    public String getLastManifestIpFamily() {
+        return lastManifestIpFamily == null ? "none" : lastManifestIpFamily;
+    }
+
+    private void noteHlsManifest(String url) {
+        if (url == null || url.isEmpty()) return;
+        if (!"none".equals(lastManifestIpFamily)) return;
+        lastManifestIpFamily = manifestIpFamily(url);
+    }
+
     public static class Video {
         public String id, title, channel, thumb;
         public long durationMs;
@@ -134,34 +164,25 @@ public class YoutubeApi {
         }
     }
 
+    /** v1.0.50: same call over the shared OkHttp client (Ipv4FirstDns)
+     * — same URL, headers, timeouts and "HTTP <code>[: body]" errors
+     * as the old HttpURLConnection version, so every caller (and
+     * httpCodeOf) behaves identically. */
     private String fetchText(String urlStr, String postJson) throws Exception {
-        URL url = new URL(urlStr);
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(20000);
-        c.setRequestProperty("User-Agent", UA);
-        c.setRequestProperty("Accept", "application/json");
-        c.setRequestProperty("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8");
+        okhttp3.Request.Builder rb = new okhttp3.Request.Builder().url(urlStr)
+                .header("User-Agent", UA)
+                .header("Accept", "application/json")
+                .header("Accept-Language", "vi-VN,vi;q=0.9,en;q=0.8");
         if (postJson != null) {
-            c.setRequestMethod("POST");
-            c.setDoOutput(true);
-            c.setRequestProperty("Content-Type", "application/json");
-            c.setRequestProperty("X-Goog-Api-Format-Version", "2");
-            byte[] b = postJson.getBytes("UTF-8");
-            c.setFixedLengthStreamingMode(b.length);
-            OutputStream os = c.getOutputStream();
-            os.write(b); os.flush(); os.close();
+            rb.post(okhttp3.RequestBody.create(postJson.getBytes("UTF-8"),
+                    okhttp3.MediaType.parse("application/json")));
+            rb.header("X-Goog-Api-Format-Version", "2");
         }
-        int code = c.getResponseCode();
-        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-        if (in == null) throw new Exception("HTTP " + code);
-        BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = r.readLine()) != null) sb.append(line).append('\n');
-        r.close();
-        if (code >= 400) throw new Exception("HTTP " + code + ": " + sb.toString());
-        return sb.toString();
+        try (okhttp3.Response resp = HttpClients.youtube().newCall(rb.build()).execute()) {
+            String body = resp.body() == null ? "" : resp.body().string();
+            if (resp.code() >= 400) throw new Exception("HTTP " + resp.code() + ": " + body);
+            return body;
+        }
     }
 
     private JSONObject innertube(String path, JSONObject body) throws Exception {
@@ -188,31 +209,20 @@ public class YoutubeApi {
      * here — the original does not send it on this path, and the
      * live verification (2026-11-28) used exactly these headers. */
     private String fetchVisionos(String postJson, String visitor) throws Exception {
-        URL url = new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false");
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(20000);
-        c.setRequestProperty("User-Agent", VISIONOS_UA);
-        c.setRequestProperty("Content-Type", "application/json");
-        c.setRequestProperty("X-YouTube-Client-Name", "101");
-        c.setRequestProperty("X-YouTube-Client-Version", VISIONOS_CLIENT_VERSION);
-        if (visitor != null && !visitor.isEmpty()) c.setRequestProperty("X-Goog-Visitor-Id", visitor);
-        c.setRequestMethod("POST");
-        c.setDoOutput(true);
-        byte[] b = postJson.getBytes("UTF-8");
-        c.setFixedLengthStreamingMode(b.length);
-        OutputStream os = c.getOutputStream();
-        os.write(b); os.flush(); os.close();
-        int code = c.getResponseCode();
-        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-        if (in == null) throw new Exception("HTTP " + code);
-        BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = r.readLine()) != null) sb.append(line).append('\n');
-        r.close();
-        if (code >= 400) throw new Exception("HTTP " + code + ": " + sb.toString());
-        return sb.toString();
+        okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                .header("User-Agent", VISIONOS_UA)
+                .header("Content-Type", "application/json")
+                .header("X-YouTube-Client-Name", "101")
+                .header("X-YouTube-Client-Version", VISIONOS_CLIENT_VERSION);
+        if (visitor != null && !visitor.isEmpty()) rb.header("X-Goog-Visitor-Id", visitor);
+        rb.post(okhttp3.RequestBody.create(postJson.getBytes("UTF-8"),
+                okhttp3.MediaType.parse("application/json")));
+        try (okhttp3.Response resp = HttpClients.youtube().newCall(rb.build()).execute()) {
+            String body = resp.body() == null ? "" : resp.body().string();
+            if (resp.code() >= 400) throw new Exception("HTTP " + resp.code() + ": " + body);
+            return body;
+        }
     }
 
     /** v1.0.31: the VISIONOS player body, verbatim from the original
@@ -320,12 +330,22 @@ public class YoutubeApi {
         JSONObject r = new JSONObject(fetchVisionos(body.toString(), sentVd.isEmpty() ? null : sentVd));
         updateVisitorData(r);
         if (hasHlsManifest(r)) return r;
-        String freshVd = visitorData;
-        if (!freshVd.isEmpty() && !freshVd.equals(sentVd)) {
+        // v1.0.50: up to TWO visitorData exchange rounds. Call 1 may
+        // answer LOGIN_REQUIRED while offering a FRESH visitorData;
+        // each round sends the fresh one and may be offered yet
+        // another — stop when a round yields a manifest, when no new
+        // data is offered, or after 2 rounds. (The old code did one
+        // exchange and returned whatever call 2 said, even a second
+        // LOGIN_REQUIRED with newer data.)
+        for (int round = 0; round < 2; round++) {
+            String freshVd = visitorData;
+            if (freshVd.isEmpty() || freshVd.equals(sentVd)) break;
             JSONObject body2 = visionosBody(videoId, freshVd);
             JSONObject r2 = new JSONObject(fetchVisionos(body2.toString(), freshVd));
             updateVisitorData(r2);
-            return r2;
+            if (hasHlsManifest(r2)) return r2;
+            sentVd = freshVd;
+            r = r2;
         }
         // v1.0.37: call 1 was sent WITH a visitorData and came back
         // LOGIN_REQUIRED with the SAME one and no manifest — the
@@ -333,7 +353,7 @@ public class YoutubeApi {
         // scratch; a second identical answer costs one more call and
         // the caller still falls through to Invidious, so this can
         // never make a resolve worse.
-        if (!sentVd.isEmpty() && freshVd.equals(sentVd)) {
+        if (!sentVd.isEmpty() && visitorData.equals(sentVd)) {
             StartupLog.log("Resolve " + videoId + " visionos: visitorData cu, lay moi");
             visitorData = "";
             JSONObject body3 = visionosBody(videoId, null);
@@ -362,7 +382,9 @@ public class YoutubeApi {
             JSONObject r = innertubePlayerVisionOS(videoId);
             if (hasHlsManifest(r)) {
                 String hls = r.optJSONObject("streamingData").optString("hlsManifestUrl");
-                StartupLog.log("Resolve " + videoId + " visionos: co hlsManifestUrl");
+                noteHlsManifest(hls);
+                StartupLog.log("Resolve " + videoId + " visionos: co hlsManifestUrl ip="
+                        + lastManifestIpFamily + " host=" + manifestHost(hls));
                 recordAttempt("visionos", true, "200", null);
                 return r;
             }
@@ -399,44 +421,34 @@ public class YoutubeApi {
         for (int attempt = 0; attempt < 2; attempt++) {
             YouTubeAuth auth = YouTubeAuth.getInstance();
             boolean oauth = "oauth".equals(auth.sessionSourceName());
-            URL url = new URL("https://www.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false");
-            HttpURLConnection c = (HttpURLConnection) url.openConnection();
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(20000);
-            c.setRequestProperty("User-Agent", VISIONOS_UA); // Safari UA: WEB returns pre-merged HLS with it (MeeTube §4)
-            c.setRequestProperty("Content-Type", "application/json");
-            c.setRequestProperty("X-YouTube-Client-Name", clientName);
-            c.setRequestProperty("X-YouTube-Client-Version", clientVersion);
-            c.setRequestProperty("Origin", "https://www.youtube.com");
-            if (!visitorData.isEmpty()) c.setRequestProperty("X-Goog-Visitor-Id", visitorData);
+            okhttp3.Request.Builder rb = new okhttp3.Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false")
+                    .header("User-Agent", VISIONOS_UA) // Safari UA: WEB returns pre-merged HLS with it (MeeTube §4)
+                    .header("Content-Type", "application/json")
+                    .header("X-YouTube-Client-Name", clientName)
+                    .header("X-YouTube-Client-Version", clientVersion)
+                    .header("Origin", "https://www.youtube.com");
+            if (!visitorData.isEmpty()) rb.header("X-Goog-Visitor-Id", visitorData);
             if (oauth) {
                 String bearer = auth.bearerToken();
                 if (bearer != null && !bearer.isEmpty())
-                    c.setRequestProperty("Authorization", "Bearer " + bearer);
+                    rb.header("Authorization", "Bearer " + bearer);
             } else {
-                auth.applyAuthHeaders(c);
+                auth.applyAuthHeaders(rb);
             }
-            c.setRequestMethod("POST");
-            c.setDoOutput(true);
-            byte[] b = body.toString().getBytes("UTF-8");
-            c.setFixedLengthStreamingMode(b.length);
-            OutputStream os = c.getOutputStream();
-            os.write(b); os.flush(); os.close();
-            int code = c.getResponseCode();
-            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            if (in == null) throw new Exception("HTTP " + code);
-            BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line).append('\n');
-            r.close();
-            if (code == 401 && oauth && attempt == 0) {
-                // Stale/revoked token between the freshness check and
-                // this call — refresh once and retry once.
-                if (auth.refreshOAuthToken()) continue;
+            rb.post(okhttp3.RequestBody.create(body.toString().getBytes("UTF-8"),
+                    okhttp3.MediaType.parse("application/json")));
+            try (okhttp3.Response resp = HttpClients.youtube().newCall(rb.build()).execute()) {
+                int code = resp.code();
+                String sb = resp.body() == null ? "" : resp.body().string();
+                if (code == 401 && oauth && attempt == 0) {
+                    // Stale/revoked token between the freshness check and
+                    // this call — refresh once and retry once.
+                    if (auth.refreshOAuthToken()) continue;
+                }
+                if (code >= 400) throw new Exception("HTTP " + code);
+                return sb;
             }
-            if (code >= 400) throw new Exception("HTTP " + code);
-            return sb.toString();
         }
         throw lastErr != null ? lastErr : new Exception("HTTP 401");
     }
@@ -595,7 +607,13 @@ public class YoutubeApi {
             if (res.candidates.length() > 0) {
                 for (int i = 0; i < res.candidates.length(); i++) {
                     JSONObject c = res.candidates.optJSONObject(i);
-                    if (c != null) c.put("source", src);
+                    if (c != null) {
+                        c.put("source", src);
+                        // v1.0.50: first box-minted HLS manifest of
+                        // this resolve (analyzeSignedInPlayer is
+                        // static, so the note lives here).
+                        if ("hls".equals(c.optString("kind"))) noteHlsManifest(c.optString("url"));
+                    }
                 }
                 StartupLog.log("Phat " + videoId + ": signed-in " + name.toLowerCase()
                         + " OK (" + res.candidates.length() + " ung vien)");
@@ -906,6 +924,7 @@ public class YoutubeApi {
         synchronized (resolveAttempts) {
             while (resolveAttempts.length() > 0) resolveAttempts.remove(0);
         }
+        lastManifestIpFamily = "none";
         String cached = getCached(directCache, videoId);
         if (cached != null) return new JSONObject(cached);
         JSONObject result = new JSONObject();
@@ -985,6 +1004,7 @@ public class YoutubeApi {
                 }
                 String hls = sd.optString("hlsManifestUrl", null);
                 if (hls != null && !hls.isEmpty()) {
+                    noteHlsManifest(hls);
                     JSONObject c = new JSONObject();
                     c.put("url", hls);
                     c.put("kind", "hls");
@@ -1019,8 +1039,12 @@ public class YoutubeApi {
             // jkVlEvuGjg8 -> AVC 1920x1080@24 (BANDWIDTH=4420108),
             // 4s7OVBc6HBo -> AVC 1920x1080@60 (BANDWIDTH=6293353).
             // Invidious HLS stays SECOND (v1.0.30), progressive itag 18
-            // LAST. A dead VISIONOS + dead Invidious is no regression
-            // (360p as today). InnerTube ANDROID only ever returns itag
+            // LAST. v1.0.50: NO — Invidious HLS now sits AFTER ANDROID
+            // progressive: its segments are IP-bound to the Invidious
+            // server and 403 from the box (proven live 2026-11-29
+            // 14:30). Invidious progressive stays LAST. A dead
+            // VISIONOS + dead Invidious is no regression (360p as
+            // today). InnerTube ANDROID only ever returns itag
             // 18 (640x360) with a playable URL — itag 22 is absent and
             // every adaptiveFormat carries NEITHER url NOR
             // signatureCipher (no poToken) — so this upgrade runs
@@ -1041,6 +1065,16 @@ public class YoutubeApi {
                     c.put("source", "visionos");
                     merged.put(c);
                 }
+                // v1.0.50: ANDROID progressive (itag 22/18, minted by
+                // the box) goes BEFORE Invidious HLS. Proven live
+                // 2026-11-29 14:30: Invidious HLS segments are bound
+                // to the Invidious server's IP, so they 403 from the
+                // box even when the manifest loads — the old order
+                // (Invidious HLS second, ANDROID progressive after
+                // it) played a dead candidate first. Invidious HLS
+                // stays only as a late fallback, in case YouTube
+                // changes policy.
+                for (int i = 0; i < cands.length(); i++) merged.put(cands.optJSONObject(i));
                 // v1.0.37: Invidious progressive streams are kept as the
                 // LAST candidates even when its HLS is first. Before,
                 // the merge took only the HLS and dropped formatStreams,
@@ -1055,7 +1089,8 @@ public class YoutubeApi {
                     if (invCands != null && invCands.length() > 0) {
                         JSONObject first = invCands.optJSONObject(0);
                         if (first != null && "hls".equals(first.optString("kind"))) {
-                            merged.put(first); // second: Invidious HLS
+                            merged.put(first); // after ANDROID progressive: Invidious HLS
+                            StartupLog.log("Resolve " + videoId + " invidious hls: segment gan IP may chu, co the 403");
                             for (int i = 1; i < invCands.length(); i++) invProg.put(invCands.optJSONObject(i));
                         } else if (merged.length() == 0 && cands.length() == 0) {
                             // no visionos, no progressive: use Invidious as-is
@@ -1071,7 +1106,6 @@ public class YoutubeApi {
                         result.put("title", inv.optString("title", ""));
                     }
                 }
-                for (int i = 0; i < cands.length(); i++) merged.put(cands.optJSONObject(i));
                 for (int i = 0; i < invProg.length(); i++) merged.put(invProg.optJSONObject(i));
                 if (merged.length() > 0) { cands = merged; result.put("candidates", cands); }
             }
