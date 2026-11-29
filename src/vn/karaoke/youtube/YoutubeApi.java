@@ -847,7 +847,8 @@ public class YoutubeApi {
         if (th == null) return null;
         JSONArray arr = th.optJSONArray("thumbnails");
         if (arr == null || arr.length() == 0) return null;
-        return arr.optJSONObject(arr.length() - 1).optString("url");
+        JSONObject last = arr.optJSONObject(arr.length() - 1);
+        return last == null ? null : last.optString("url");
     }
 
     /** v1.0.53: one page of search results (mixed video + channel)
@@ -899,7 +900,9 @@ public class YoutubeApi {
         if (o == null) return "";
         JSONArray cs = o.optJSONArray("continuations");
         if (cs != null) for (int i = 0; i < cs.length(); i++) {
-            JSONObject nc = cs.optJSONObject(i).optJSONObject("nextContinuationData");
+            JSONObject item = cs.optJSONObject(i);
+            if (item == null) continue;
+            JSONObject nc = item.optJSONObject("nextContinuationData");
             if (nc != null) {
                 String t = nc.optString("continuation");
                 if (t != null && !t.isEmpty()) return t;
@@ -912,7 +915,9 @@ public class YoutubeApi {
             if (ci == null) continue;
             JSONObject ep = ci.optJSONObject("continuationEndpoint");
             if (ep == null) continue;
-            String t = ep.optJSONObject("continuationCommand").optString("token");
+            JSONObject cc = ep.optJSONObject("continuationCommand");
+            if (cc == null) continue;
+            String t = cc.optString("token");
             if (t != null && !t.isEmpty()) return t;
         }
         return "";
@@ -924,7 +929,8 @@ public class YoutubeApi {
         if (img == null) return null;
         JSONArray arr = img.optJSONArray("sources");
         if (arr == null || arr.length() == 0) return null;
-        return arr.optJSONObject(arr.length() - 1).optString("url");
+        JSONObject last = arr.optJSONObject(arr.length() - 1);
+        return last == null ? null : last.optString("url");
     }
 
     /** v1.0.53: channel from a classic channelRenderer /
@@ -962,10 +968,15 @@ public class YoutubeApi {
         JSONObject onTap = d.optJSONObject("onTap");
         if (onTap != null) {
             JSONObject cmd = onTap.optJSONObject("innertubeCommand");
-            if (cmd != null) ch.id = cmd.optJSONObject("browseEndpoint").optString("browseId");
+            if (cmd != null) {
+                JSONObject be = cmd.optJSONObject("browseEndpoint");
+                if (be != null) ch.id = be.optString("browseId");
+            }
         }
         if (ch.id == null || ch.id.isEmpty()) return null;
-        ch.title = d.optJSONObject("attributedTitle").optString("content");
+        JSONObject at = d.optJSONObject("attributedTitle");
+        ch.title = at != null ? at.optString("content") : "";
+        if (ch.title == null || ch.title.isEmpty()) ch.title = d.optString("title");
         if (ch.title == null || ch.title.isEmpty()) ch.title = d.optString("handle");
         ch.subs = d.optString("subscriberCount");
         ch.videoCount = d.optString("videoCount");
@@ -1054,7 +1065,9 @@ public class YoutubeApi {
         JSONArray acts = r.optJSONArray("onResponseReceivedCommands");
         if (acts == null) acts = r.optJSONArray("onResponseReceivedActions");
         if (acts != null) for (int i = 0; i < acts.length(); i++) {
-            JSONObject ac = acts.optJSONObject(i).optJSONObject("appendContinuationItemsAction");
+            JSONObject act = acts.optJSONObject(i);
+            if (act == null) continue;
+            JSONObject ac = act.optJSONObject("appendContinuationItemsAction");
             if (ac == null) continue;
             parseSearchItems(ac.optJSONArray("continuationItems"), page.items);
             String c = nextContinuation(ac);
@@ -1228,11 +1241,15 @@ public class YoutubeApi {
         if (tabs == null) return null;
         String fallback = null;
         for (int i = 0; i < tabs.length(); i++) {
-            JSONObject tr = tabs.optJSONObject(i).optJSONObject("tabRenderer");
+            JSONObject tab = tabs.optJSONObject(i);
+            if (tab == null) continue;
+            JSONObject tr = tab.optJSONObject("tabRenderer");
             if (tr == null) continue;
             JSONObject ep = tr.optJSONObject("endpoint");
             if (ep == null) continue;
-            String p = ep.optJSONObject("browseEndpoint").optString("params");
+            JSONObject be = ep.optJSONObject("browseEndpoint");
+            if (be == null) continue;
+            String p = be.optString("params");
             if (p == null || p.isEmpty()) continue;
             if ("Video".equals(tr.optString("title"))) return p;
             if (fallback == null && p.startsWith("EgZ2aWRlb3M")) fallback = p;
@@ -1300,8 +1317,11 @@ public class YoutubeApi {
             if (ci != null) {
                 JSONObject ep = ci.optJSONObject("continuationEndpoint");
                 if (ep != null) {
-                    String t = ep.optJSONObject("continuationCommand").optString("token");
-                    if (t != null && !t.isEmpty()) page.continuation = t;
+                    JSONObject cc = ep.optJSONObject("continuationCommand");
+                    if (cc != null) {
+                        String t = cc.optString("token");
+                        if (t != null && !t.isEmpty()) page.continuation = t;
+                    }
                 }
             }
         }
@@ -1318,7 +1338,9 @@ public class YoutubeApi {
         JSONArray tabs = tc.optJSONArray("tabs");
         if (tabs == null) return;
         for (int i = 0; i < tabs.length(); i++) {
-            JSONObject tr = tabs.optJSONObject(i).optJSONObject("tabRenderer");
+            JSONObject tab = tabs.optJSONObject(i);
+            if (tab == null) continue;
+            JSONObject tr = tab.optJSONObject("tabRenderer");
             if (tr == null) continue;
             JSONObject content = tr.optJSONObject("content");
             if (content == null) continue;
@@ -1347,7 +1369,9 @@ public class YoutubeApi {
         if (acts == null) acts = r.optJSONArray("onResponseReceivedCommands");
         if (acts == null) return;
         for (int i = 0; i < acts.length(); i++) {
-            JSONObject ac = acts.optJSONObject(i).optJSONObject("appendContinuationItemsAction");
+            JSONObject act = acts.optJSONObject(i);
+            if (act == null) continue;
+            JSONObject ac = act.optJSONObject("appendContinuationItemsAction");
             if (ac == null) continue;
             JSONArray items = ac.optJSONArray("continuationItems");
             if (items == null) continue;
