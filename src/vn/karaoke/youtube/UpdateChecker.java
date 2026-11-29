@@ -52,6 +52,13 @@ import java.net.URL;
  * activity retry, and every step is recorded persistently (see
  * recordStep) so GET /api/update/status tells the truth even when
  * the log channel is dead.
+ * v1.0.46: DIRECT UPLOAD (POST /api/update/upload) — the user is
+ * tired of Vercel + Downloader + manual install for every version.
+ * An APK can now be pushed straight into the app over the Pinggy
+ * tunnel; RemoteServer validates it and installUploadedApk() feeds
+ * it into the normal session-install flow. The 1-min version.json
+ * poll must not clobber an upload install while its confirm waits
+ * (see the guard in doCheck).
  * v1.0.27: SELF-UPDATE (semi-auto). The user is tired of installing every
  * new version by hand through Downloader codes, so the app now updates
  * itself — as far as a stock, unrooted box allows.
@@ -349,6 +356,11 @@ public class UpdateChecker {
         if (code <= 0 || apkUrl == null || apkUrl.isEmpty()) { fail("version.json thieu truong"); return; }
         int own = ownVersionCode(ctx);
         if (code <= own) {
+            // v1.0.46: an uploaded APK may be mid-install (confirm
+            // waiting) while version.json still announces an older
+            // version — do NOT clobber available/state every minute
+            // or /api/update/status would lie about the install.
+            if (isConfirmPendingFresh(ctx, pendingInstallCode(ctx))) return;
             available = false;
             remoteCode = 0;
             remoteName = "";
@@ -579,6 +591,70 @@ public class UpdateChecker {
             installViaSession(f, remoteCode);
         } catch (Throwable t) {
             StartupLog.log("Cap nhat: prompt LOI: " + t);
+        }
+    }
+
+    /** v1.0.46: install an APK uploaded DIRECTLY to the box via
+     * POST /api/update/upload (RemoteServer) — no Vercel, no
+     * Downloader, no manual step for future updates. The file was
+     * already validated by the caller (right package, versionCode
+     * newer than this build); it is re-verified here, moved into
+     * the normal update slot (karaoke-update-<code>.apk), marked
+     * downloaded, and handed to the normal promptInstall() flow
+     * (PackageInstaller session, v1.0.45 fixed). The 1-min
+     * version.json poll can NOT clobber this while a confirm waits
+     * (see the doCheck guard). */
+    public void installUploadedApk(File uploaded, int code) {
+        try {
+            int own = ownVersionCode(ctx);
+            if (uploaded == null || !uploaded.exists() || code <= own) {
+                recordStep(ctx, "error", "file upload khong hop le");
+                StartupLog.log("Cap nhat: file upload khong hop le");
+                return;
+            }
+            if (!verifyApk(uploaded, code, own)) {
+                try { uploaded.delete(); } catch (Exception ignored) { }
+                recordStep(ctx, "error", "file upload loi (sai package hoac version)");
+                StartupLog.log("Cap nhat: file upload loi (sai package hoac version)");
+                return;
+            }
+            deleteStaleApks(code);
+            File dst = apkFile(code);
+            boolean moved = false;
+            try { moved = uploaded.renameTo(dst); } catch (Exception ignored) { }
+            if (!moved) {
+                // Same cache dir in practice — copy as a fallback.
+                try {
+                    InputStream in = new FileInputStream(uploaded);
+                    FileOutputStream os = new FileOutputStream(dst);
+                    byte[] buf = new byte[32 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                    os.close();
+                    in.close();
+                    uploaded.delete();
+                    moved = true;
+                } catch (Exception e) {
+                    recordStep(ctx, "error", "chuyen file upload LOI: " + e);
+                    StartupLog.log("Cap nhat: chuyen file upload LOI: " + e);
+                    return;
+                }
+            }
+            available = true;
+            remoteCode = code;
+            try {
+                PackageInfo info = ctx.getPackageManager().getPackageArchiveInfo(dst.getAbsolutePath(), 0);
+                remoteName = (info != null && info.versionName != null) ? info.versionName : "";
+            } catch (Exception ignored) { remoteName = ""; }
+            remoteUrl = "upload";
+            prefs().edit().putInt("update_downloaded_version", code).apply();
+            state = "ready";
+            recordStep(ctx, "downloaded", "");
+            StartupLog.log("Cap nhat: da nhan file upload (ban " + code + ")");
+            promptInstall();
+        } catch (Throwable t) {
+            recordStep(ctx, "error", "cai file upload LOI: " + t);
+            StartupLog.log("Cap nhat: cai file upload LOI: " + t);
         }
     }
 
