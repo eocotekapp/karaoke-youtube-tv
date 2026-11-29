@@ -691,6 +691,11 @@ public class KaraokeActivity extends Activity {
         // Settings — if an update is downloaded and waiting for the grant,
         // re-run the check at once instead of waiting up to 1 min.
         try { PlayerService s1 = PlayerService.getInstance(); if (s1 != null && s1.getUpdateChecker() != null) s1.getUpdateChecker().recheckAfterGrant(); } catch (Throwable ignored) { }
+        // v1.0.45: a PackageInstaller confirm intent may be waiting
+        // (the background receiver could not start it) — start it now
+        // from the FOREGROUND activity, which the background-activity
+        // restriction can never block.
+        try { UpdateChecker.retryConfirmIfPending(this); } catch (Throwable ignored) { }
         if (webView != null) webView.loadUrl("javascript:if(window.refresh)refresh()");
     }
 

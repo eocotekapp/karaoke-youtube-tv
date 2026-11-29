@@ -30,13 +30,28 @@ import java.net.URL;
  * box — Android 10+ blocks background activity starts, so the log said
  * "mo man hinh cai dat" while no installer window ever appeared and
  * AutoInstallService never saw anything. Now promptInstall() creates a
- * PackageInstaller session, writes the verified APK into it and commits:
- * the SYSTEM itself then opens the install-confirmation screen via
- * STATUS_PENDING_USER_ACTION (InstallStatusReceiver), which a background
- * start can never block. The AutoInstallService taps Install / Open as
- * before. The HIGH-PRIORITY notification stays as the fallback (tap it
- * to open the installer by hand). Still NOT a truly silent install —
+ * PackageInstaller session, writes the verified APK into it and commits;
+ * the SYSTEM then sends STATUS_PENDING_USER_ACTION (with the
+ * install-confirmation intent) to InstallStatusReceiver, which starts
+ * the confirmation screen. The AutoInstallService taps Install / Open
+ * as before. The HIGH-PRIORITY notification stays as the fallback (tap
+ * it to open the installer by hand). Still NOT a truly silent install —
  * the system confirmation screen appears and is auto-tapped.
+ * v1.0.45: v1.0.42 NEVER installed on this box (v1.0.43/44 sat at
+ * state "ready" for 35+ min). ROOT CAUSE: the status PendingIntent
+ * was FLAG_IMMUTABLE — the system delivers the session status by
+ * FILLING IN the extras, and an immutable PendingIntent silently
+ * drops the fill-in, so the receiver always saw status -1 with no
+ * extras and did nothing (see installViaSession). The v1.0.42 claim
+ * "the SYSTEM opens the confirmation screen itself" was also wrong:
+ * the app must start the confirm intent from the receiver, and a
+ * background receiver's startActivity can be silently dropped by the
+ * Android 10+ background-activity-start restriction — so the receiver
+ * now also posts a full-screen-intent notification when the app is
+ * not in the foreground and persists the intent for the foreground
+ * activity retry, and every step is recorded persistently (see
+ * recordStep) so GET /api/update/status tells the truth even when
+ * the log channel is dead.
  * v1.0.27: SELF-UPDATE (semi-auto). The user is tired of installing every
  * new version by hand through Downloader codes, so the app now updates
  * itself — as far as a stock, unrooted box allows.
@@ -100,6 +115,127 @@ public class UpdateChecker {
      * update is downloaded and verified, but the unknown-sources grant is
      * missing, so no install prompt can be shown yet). */
     private volatile String state = "none";
+
+    // ---------- v1.0.45: last update step / error (persistent) ----------
+    // The log webhook caps at 50 requests and DIED at 10:52 on
+    // 2026-11-29, so the v1.0.42 install failure was invisible: the
+    // panel kept showing state "ready" while nothing installed. The
+    // last step + error now live in SharedPreferences and are served by
+    // GET /api/update/status (and /api/state) so the truth survives
+    // even when the log channel is dead. Step values are short codes
+    // ("none" / "checking" / "downloading" / "downloaded" /
+    // "session-created" / "session-committed" / "status-<n>" /
+    // "confirm-waiting" / "confirm-started" / "confirm-failed" /
+    // "installed" / "grant" / "error"); error is "" when there is no
+    // failure, otherwise the exact failure text.
+    private static final String KEY_LAST_STEP = "update_last_step";
+    private static final String KEY_LAST_ERROR = "update_last_error";
+    private static final String KEY_LAST_AT = "update_last_at_ms";
+    // The version a PackageInstaller session was committed for.
+    private static final String KEY_PENDING_CODE = "update_pending_code";
+    // A PackageInstaller confirm intent that arrived but could not be
+    // started yet (background-activity-start restriction): persisted so
+    // KaraokeActivity.onResume can start it from the foreground.
+    private static final String KEY_CONFIRM_URI = "update_confirm_uri";
+    private static final String KEY_CONFIRM_CODE = "update_confirm_code";
+    private static final String KEY_CONFIRM_SINCE = "update_confirm_since_ms";
+    /** A pending confirm older than this is stale — re-commit. */
+    private static final long CONFIRM_TTL_MS = 10L * 60 * 1000; // 10 min
+
+    public static void recordStep(Context ctx, String step, String error) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_LAST_STEP, step == null ? "none" : step)
+                    .putString(KEY_LAST_ERROR, error == null ? "" : error)
+                    .putLong(KEY_LAST_AT, System.currentTimeMillis())
+                    .apply();
+        } catch (Exception ignored) { }
+    }
+    public static String lastStep(Context ctx) {
+        try { return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LAST_STEP, "none"); }
+        catch (Exception e) { return "none"; }
+    }
+    public static String lastError(Context ctx) {
+        try { return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LAST_ERROR, ""); }
+        catch (Exception e) { return ""; }
+    }
+    public static long lastAt(Context ctx) {
+        try { return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_AT, 0); }
+        catch (Exception e) { return 0; }
+    }
+    public static void setPendingInstallCode(Context ctx, int code) {
+        try { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PENDING_CODE, code).apply(); }
+        catch (Exception ignored) { }
+    }
+    public static int pendingInstallCode(Context ctx) {
+        try { return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_PENDING_CODE, -1); }
+        catch (Exception e) { return -1; }
+    }
+    /** Remember a confirm intent that still needs to be started. */
+    public static void setConfirmPending(Context ctx, int code, String uri) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_CONFIRM_URI, uri == null ? "" : uri)
+                    .putInt(KEY_CONFIRM_CODE, code)
+                    .putLong(KEY_CONFIRM_SINCE, System.currentTimeMillis())
+                    .apply();
+        } catch (Exception ignored) { }
+    }
+    public static void clearConfirmPending(Context ctx) {
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .remove(KEY_CONFIRM_URI).remove(KEY_CONFIRM_CODE).remove(KEY_CONFIRM_SINCE)
+                    .apply();
+        } catch (Exception ignored) { }
+    }
+    /** True when a confirm for this version is waiting and still fresh. */
+    public static boolean isConfirmPendingFresh(Context ctx, int code) {
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String uri = p.getString(KEY_CONFIRM_URI, "");
+            if (uri == null || uri.isEmpty()) return false;
+            if (p.getInt(KEY_CONFIRM_CODE, -1) != code) return false;
+            long since = p.getLong(KEY_CONFIRM_SINCE, 0);
+            return System.currentTimeMillis() - since < CONFIRM_TTL_MS;
+        } catch (Exception e) { return false; }
+    }
+    /** True when ANY confirm is pending — used to decide whether
+     * abandoning old PackageInstaller sessions is safe. */
+    public static boolean hasConfirmPending(Context ctx) {
+        try {
+            String uri = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_CONFIRM_URI, "");
+            return uri != null && !uri.isEmpty();
+        } catch (Exception e) { return false; }
+    }
+    /** v1.0.45: foreground retry — called from KaraokeActivity.onResume.
+     * If a confirm intent is pending, start it from the FOREGROUND
+     * activity (background-activity-start can never block this) and
+     * clear the flag. Never opens an installer for a version this
+     * build already has (prefs survive the update) or a stale one. */
+    public static void retryConfirmIfPending(Context ctx) {
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String uri = p.getString(KEY_CONFIRM_URI, "");
+            if (uri == null || uri.isEmpty()) return;
+            int code = p.getInt(KEY_CONFIRM_CODE, -1);
+            long since = p.getLong(KEY_CONFIRM_SINCE, 0);
+            if ((code > 0 && code <= ownVersionCode(ctx))
+                    || System.currentTimeMillis() - since > CONFIRM_TTL_MS) {
+                clearConfirmPending(ctx);
+                return;
+            }
+            Intent confirm = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME);
+            clearConfirmPending(ctx);
+            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(confirm);
+            recordStep(ctx, "confirm-started", "");
+            StartupLog.log("Cap nhat: mo man hinh xac nhan cai dat (tu activity, ban " + code + ")");
+        } catch (Throwable t) {
+            recordStep(ctx, "confirm-failed", "mo tu activity LOI: " + t);
+            StartupLog.log("Cap nhat: mo man hinh xac nhan tu activity LOI: " + t);
+        }
+    }
 
     public UpdateChecker(Context ctx) { this.ctx = ctx.getApplicationContext(); }
 
@@ -197,6 +333,7 @@ public class UpdateChecker {
         // next attempt comes in 30 min instead of 1 min (see fail()).
         prefs().edit().putLong("update_last_check_ms", System.currentTimeMillis()).apply();
         state = "checking";
+        recordStep(ctx, "checking", "");
         StartupLog.log("Cap nhat: kiem tra");
         String json = fetchText(VERSION_URL, 10000, 10000);
         if (json == null) { fail("khong tai duoc version.json"); return; }
@@ -250,6 +387,7 @@ public class UpdateChecker {
     /** Download the APK to the app cache, verify it, then prompt install. */
     private void download(int code, String apkUrl, int own) {
         state = "downloading";
+        recordStep(ctx, "downloading", "");
         StartupLog.log("Cap nhat: dang tai");
         deleteStaleApks(code);
         File tmp = new File(ctx.getCacheDir(), "karaoke-update-" + code + ".apk.tmp");
@@ -279,6 +417,7 @@ public class UpdateChecker {
             }
             prefs().edit().putInt("update_downloaded_version", code).apply();
             state = "ready";
+            recordStep(ctx, "downloaded", "");
             StartupLog.log("Cap nhat: da tai xong");
             // UPDATE upload #2 (downloaded): once per version.
             try {
@@ -334,6 +473,7 @@ public class UpdateChecker {
 
     private void fail(String msg) {
         StartupLog.log("Cap nhat: LOI " + msg);
+        recordStep(ctx, "error", msg);
         state = "error";
         // Retry in 30 min instead of 1 min: move the last-check stamp back.
         try {
@@ -389,13 +529,23 @@ public class UpdateChecker {
             if (!available || !"ready".equals(state)) return;
             File f = apkFile(remoteCode);
             if (!f.exists() || !verifyApk(f, remoteCode, ownVersionCode(ctx))) {
+                recordStep(ctx, "error", "file chua san sang de cai");
                 StartupLog.log("Cap nhat: file chua san sang de cai");
                 return;
             }
             if (Build.VERSION.SDK_INT >= 26
                     && !ctx.getPackageManager().canRequestPackageInstalls()) {
                 state = "grant";
+                recordStep(ctx, "grant", "chua cap quyen cai dat (can mo Cai dat)");
                 StartupLog.log("Cap nhat: chua cap quyen cai dat (can mo Cai dat)");
+                return;
+            }
+            // v1.0.45: a fresh confirm is already waiting for this
+            // version (the installer screen is open, or will be opened
+            // from the foreground) — do NOT commit another session
+            // every minute; that only piles up sessions.
+            if (isConfirmPendingFresh(ctx, remoteCode)) {
+                StartupLog.log("Cap nhat: man hinh xac nhan dang cho (ban " + remoteCode + ")");
                 return;
             }
             Uri uri = FileProvider.getUriForFile(ctx,
@@ -426,7 +576,7 @@ public class UpdateChecker {
             // v1.0.42: session install (see installViaSession). The old
             // direct startActivity(it) is deliberately gone — it was
             // silently dropped on this box.
-            installViaSession(f);
+            installViaSession(f, remoteCode);
         } catch (Throwable t) {
             StartupLog.log("Cap nhat: prompt LOI: " + t);
         }
@@ -434,14 +584,32 @@ public class UpdateChecker {
 
     /** v1.0.42: install the verified APK through a PackageInstaller
      * session. The app only writes the APK into the session and commits;
-     * the SYSTEM then opens the install-confirmation screen via
-     * STATUS_PENDING_USER_ACTION (InstallStatusReceiver) — a background
-     * activity start from our service can no longer be dropped, because
-     * we never start one. AutoInstallService taps Install / Open on
-     * that screen as before. On any failure the session is abandoned,
-     * the pending-update flag is cleared and state goes to "error"
-     * (the 1-min poll retries). */
-    private void installViaSession(File apk) {
+     * the SYSTEM then sends STATUS_PENDING_USER_ACTION (with the
+     * install-confirmation intent) to InstallStatusReceiver, which
+     * starts the confirmation screen. AutoInstallService taps Install /
+     * Open on that screen as before. On any failure the session is
+     * abandoned, the pending-update flag is cleared and state goes to
+     * "error" (the 1-min poll retries).
+     * v1.0.45 — WHY v1.0.42 NEVER INSTALLED (root cause, code evidence):
+     * the status PendingIntent below was created with FLAG_IMMUTABLE.
+     * The system delivers the session status by FILLING IN the extras
+     * (EXTRA_STATUS / EXTRA_STATUS_MESSAGE / EXTRA_INTENT) into that
+     * PendingIntent — an immutable PendingIntent silently drops the
+     * fill-in, so the receiver always saw status -1 with no extras:
+     * session committed, state stayed "ready", no confirm screen, no
+     * error, and the next 1-min poll committed yet another dead
+     * session — for 35+ minutes (v1.0.43/44 never installed). The log
+     * token was full at the time, so the "session status -1" lines
+     * were never seen. The status PendingIntent MUST be mutable (see
+     * the flag code below). The v1.0.42 header claim "the SYSTEM opens
+     * the confirmation screen itself" was also wrong — the app must
+     * start the confirm intent from the receiver, and a background
+     * receiver's startActivity can be silently dropped by the Android
+     * 10+ background-activity-start restriction, so InstallStatusReceiver
+     * now also posts a full-screen-intent notification when the app is
+     * not in the foreground and persists the intent for the foreground
+     * activity retry. */
+    private void installViaSession(File apk, int code) {
         PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL);
@@ -449,13 +617,37 @@ public class UpdateChecker {
         // NOTE: no setRequireUserAction() call — the SDK's android.jar
         // has no such method, and the session default IS
         // USER_ACTION_REQUIRED anyway: commit() returns
-        // STATUS_PENDING_USER_ACTION and the system shows the
-        // confirmation screen (which is exactly what we want — the
-        // AutoInstallService taps Install on it).
+        // STATUS_PENDING_USER_ACTION and the system sends the
+        // confirmation intent to InstallStatusReceiver (which is
+        // exactly what we want — the AutoInstallService taps Install
+        // on it).
+        // v1.0.45: a pending confirm for an OLDER version is stale —
+        // this commit replaces it; clear it so the activity never
+        // opens the old version's installer.
+        try {
+            SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (!p.getString(KEY_CONFIRM_URI, "").isEmpty()
+                    && p.getInt(KEY_CONFIRM_CODE, -1) != code) {
+                clearConfirmPending(ctx);
+            }
+        } catch (Exception ignored) { }
+        // v1.0.45: drop our own stale sessions from earlier attempts
+        // (the 1-min poll used to commit a new one every minute while
+        // the confirm never appeared). Never abandon while a confirm
+        // is pending — the user may be looking at that installer.
+        if (!hasConfirmPending(ctx)) {
+            try {
+                for (PackageInstaller.SessionInfo si : installer.getMySessions()) {
+                    try { installer.abandonSession(si.getSessionId()); } catch (Exception ignored) { }
+                }
+            } catch (Throwable ignored) { }
+        }
+        setPendingInstallCode(ctx, code);
         int sessionId = -1;
         PackageInstaller.Session session = null;
         try {
             sessionId = installer.createSession(params);
+            recordStep(ctx, "session-created", "");
             StartupLog.log("Cap nhat: tao session " + sessionId);
             session = installer.openSession(sessionId);
             OutputStream out = session.openWrite("package", 0, apk.length());
@@ -469,12 +661,25 @@ public class UpdateChecker {
             StartupLog.log("Cap nhat: ghi APK xong");
             Intent statusIntent = new Intent(ctx, InstallStatusReceiver.class);
             statusIntent.setAction(InstallStatusReceiver.ACTION);
-            PendingIntent statusPi = PendingIntent.getBroadcast(ctx, 3, statusIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            // v1.0.45 — THE FIX: this PendingIntent MUST be mutable.
+            // The system delivers the session status by FILLING IN
+            // EXTRA_STATUS / EXTRA_STATUS_MESSAGE / EXTRA_INTENT; an
+            // immutable PendingIntent silently drops the fill-in, so
+            // the receiver saw status -1 with no extras forever (see
+            // the header above). On API <31 a PendingIntent is mutable
+            // by default; on API 31+ FLAG_MUTABLE (0x02000000 — the
+            // constant is not in the API-30 android.jar, hence the
+            // literal) must be set explicitly. Never put
+            // FLAG_IMMUTABLE here.
+            int statusFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) statusFlags |= 0x02000000; // FLAG_MUTABLE
+            PendingIntent statusPi = PendingIntent.getBroadcast(ctx, 3, statusIntent, statusFlags);
             AutoInstallService.setPendingUpdate(true);
             session.commit(statusPi.getIntentSender());
+            recordStep(ctx, "session-committed", "");
             StartupLog.log("Cap nhat: commit session " + sessionId);
         } catch (Throwable t) {
+            recordStep(ctx, "error", "session LOI: " + t);
             StartupLog.log("Cap nhat: session LOI: " + t);
             AutoInstallService.setPendingUpdate(false);
             if (session != null) {

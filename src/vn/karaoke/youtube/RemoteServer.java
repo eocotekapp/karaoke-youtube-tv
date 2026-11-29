@@ -276,6 +276,10 @@ public class RemoteServer {
             o.put("updateAvailable", u != null && u.isAvailable());
             o.put("updateVersion", u == null ? "" : u.getRemoteVersionName());
             o.put("updateState", u == null ? "none" : u.getState());
+            // v1.0.45: last update step / error (persistent).
+            o.put("lastUpdateStep", UpdateChecker.lastStep(ctx));
+            o.put("lastUpdateError", UpdateChecker.lastError(ctx));
+            o.put("lastUpdateAt", UpdateChecker.lastAt(ctx));
         } catch (Exception e) {
             safePut(o, "autoUpdate", true); safePut(o, "updateAvailable", false);
             safePut(o, "updateVersion", ""); safePut(o, "updateState", "none");
@@ -901,6 +905,13 @@ public class RemoteServer {
                 o.put("state", st);
                 o.put("autoUpdate", UpdateChecker.isAutoUpdateEnabled(ctx));
                 o.put("remoteVersion", u == null ? "" : u.getRemoteVersionName());
+                // v1.0.45: last update step / error (persistent) — the
+                // truth about the current install attempt, readable even
+                // when the log channel is dead. lastUpdateError is ""
+                // when there is no failure.
+                o.put("lastUpdateStep", UpdateChecker.lastStep(ctx));
+                o.put("lastUpdateError", UpdateChecker.lastError(ctx));
+                o.put("lastUpdateAt", UpdateChecker.lastAt(ctx));
                 sendJson(out, o);
                 return;
             }

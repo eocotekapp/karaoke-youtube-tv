@@ -1,22 +1,57 @@
 package vn.karaoke.youtube;
 
+import android.app.ActivityManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
+import android.os.Build;
 
 /**
  * v1.0.42: status callback for PackageInstaller session installs.
- * UpdateChecker commits a session; the SYSTEM (not our app) then opens
- * the install-confirmation screen via STATUS_PENDING_USER_ACTION, so a
- * background activity start can no longer be silently dropped — that is
- * exactly what killed v1.0.40: log "mo man hinh cai dat" with no
- * installer window ever appearing and no "AutoInstall:" line at all.
+ * UpdateChecker commits a session; the SYSTEM sends
+ * STATUS_PENDING_USER_ACTION (with the install-confirmation intent),
+ * STATUS_SUCCESS and STATUS_FAILURE to this receiver.
+ *
+ * v1.0.45 — WHY v1.0.42 NEVER INSTALLED (root cause, code evidence):
+ * UpdateChecker committed the session with a FLAG_IMMUTABLE status
+ * PendingIntent. The system delivers the session status by FILLING IN
+ * the extras (EXTRA_STATUS / EXTRA_STATUS_MESSAGE / EXTRA_INTENT) —
+ * an immutable PendingIntent silently drops the fill-in, so this
+ * receiver always saw status -1 with no extras: the "default:" branch
+ * logged "session status -1" and did nothing. Session committed, state
+ * stayed "ready", no confirm screen, no error, and the next 1-min poll
+ * committed yet another dead session — for 35+ minutes. The log token
+ * was full at the time, so nobody saw it. The fix is in UpdateChecker
+ * (mutable status PendingIntent). This class now also:
+ * (a) records EVERY status into SharedPreferences
+ * (UpdateChecker.recordStep) so GET /api/update/status tells the
+ * truth even when the log channel is dead — no more silent "ready";
+ * (b) logs the FULL confirm intent on rejection (component + action),
+ * not just the package name;
+ * (c) starts the confirm intent THREE ways, because a background
+ * receiver's startActivity can be silently dropped by the Android 10+
+ * background-activity-start restriction: (1) direct startActivity
+ * (works when the app is in the foreground), (2) a full-screen-intent
+ * notification when the app is NOT in the foreground (full-screen
+ * intents are exempt from that restriction), (3) the intent is
+ * persisted (UpdateChecker.setConfirmPending) and
+ * KaraokeActivity.onResume starts it from the foreground — the last
+ * resort that can never be blocked;
+ * (d) never leaves a stale confirm behind: terminal outcomes clear
+ * the pending flag, and the activity retry refuses a version this
+ * build already has or a stale (10+ min) intent.
  * Only the package name of the confirmation intent's target is ever
  * logged — never any window content.
  */
 public class InstallStatusReceiver extends BroadcastReceiver {
     public static final String ACTION = "vn.karaoke.youtube.action.INSTALL_STATUS";
+    private static final String CHANNEL_UPDATE = "karaoke_update";
+    private static final int NOTIF_UPDATE_ID = 8794;
 
     @Override public void onReceive(Context context, Intent intent) {
         try {
@@ -28,7 +63,10 @@ public class InstallStatusReceiver extends BroadcastReceiver {
                     Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                     if (confirm == null) {
                         StartupLog.log("Cap nhat: session doi xac nhan nhung khong co intent");
+                        UpdateChecker.recordStep(context, "error",
+                                "session doi xac nhan nhung khong co intent");
                         AutoInstallService.setPendingUpdate(false);
+                        UpdateChecker.clearConfirmPending(context);
                         return;
                     }
                     // Only start the confirmation if it really targets a
@@ -41,18 +79,57 @@ public class InstallStatusReceiver extends BroadcastReceiver {
                     if (targetPkg == null
                             || !(targetPkg.contains("packageinstaller")
                             || targetPkg.contains("installer"))) {
-                        StartupLog.log("Cap nhat: intent xac nhan la (bo qua): " + targetPkg);
+                        StartupLog.log("Cap nhat: intent xac nhan la (bo qua): pkg=" + targetPkg
+                                + " component=" + confirm.getComponent()
+                                + " action=" + confirm.getAction());
+                        UpdateChecker.recordStep(context, "error",
+                                "confirm intent bi tu choi: " + targetPkg);
                         AutoInstallService.setPendingUpdate(false);
+                        UpdateChecker.clearConfirmPending(context);
                         return;
                     }
+                    // Persist the confirm intent FIRST: if the direct
+                    // start below is silently dropped (background
+                    // activity start, API 30) the foreground activity
+                    // retries it on its next onResume.
+                    int code = UpdateChecker.pendingInstallCode(context);
+                    UpdateChecker.setConfirmPending(context, code,
+                            confirm.toUri(Intent.URI_INTENT_SCHEME));
+                    UpdateChecker.recordStep(context, "confirm-waiting", "");
                     StartupLog.log("Cap nhat: mo man hinh xac nhan cai dat (" + targetPkg + ")");
-                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    context.startActivity(confirm);
+                    boolean foreground = isAppForeground(context);
+                    boolean started = false;
+                    try {
+                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        context.startActivity(confirm);
+                        started = true;
+                        UpdateChecker.recordStep(context, "confirm-started", "");
+                        StartupLog.log("Cap nhat: da mo man hinh xac nhan");
+                    } catch (Throwable t) {
+                        UpdateChecker.recordStep(context, "confirm-failed",
+                                "mo man hinh xac nhan LOI: " + t);
+                        StartupLog.log("Cap nhat: mo man hinh xac nhan LOI: " + t);
+                    }
+                    // The direct start above is silently dropped (no
+                    // exception) when the app is not in the foreground,
+                    // so when background, ALSO post a full-screen-intent
+                    // notification — full-screen intents are exempt from
+                    // the background-activity-start restriction. When
+                    // the app IS in the foreground the direct start
+                    // already worked and no notification is needed.
+                    // The pending flag stays set either way until a
+                    // terminal status arrives, so the activity retry
+                    // and the 1-min dedup both keep working.
+                    if (!started && !foreground) {
+                        postConfirmNotification(context, confirm);
+                    }
                     break;
                 }
                 case PackageInstaller.STATUS_SUCCESS:
                     StartupLog.log("Cap nhat: cai xong (session)");
+                    UpdateChecker.recordStep(context, "installed", "");
                     AutoInstallService.setPendingUpdate(false);
+                    UpdateChecker.clearConfirmPending(context);
                     break;
                 case PackageInstaller.STATUS_FAILURE:
                 case PackageInstaller.STATUS_FAILURE_ABORTED:
@@ -63,14 +140,83 @@ public class InstallStatusReceiver extends BroadcastReceiver {
                 case PackageInstaller.STATUS_FAILURE_STORAGE:
                     StartupLog.log("Cap nhat: session LOI " + status
                             + (msg == null ? "" : ": " + msg));
+                    UpdateChecker.recordStep(context, "error",
+                            "session LOI " + status + (msg == null ? "" : ": " + msg));
                     AutoInstallService.setPendingUpdate(false);
+                    UpdateChecker.clearConfirmPending(context);
                     break;
                 default:
-                    StartupLog.log("Cap nhat: session status " + status);
+                    // -1 (no extras at all) means the status PendingIntent
+                    // dropped the system's fill-in — on v1.0.42 that was
+                    // the FLAG_IMMUTABLE bug (see UpdateChecker); if it
+                    // ever happens again, say so plainly instead of
+                    // silently doing nothing.
+                    StartupLog.log("Cap nhat: session status " + status
+                            + (msg == null ? "" : ": " + msg));
+                    UpdateChecker.recordStep(context, "status-" + status,
+                            status == -1
+                                    ? "session status -1 (khong co extra — PendingIntent co the bi immutable)"
+                                    : "session status " + status + (msg == null ? "" : ": " + msg));
+                    if (status == -1) {
+                        AutoInstallService.setPendingUpdate(false);
+                        UpdateChecker.clearConfirmPending(context);
+                    }
                     break;
             }
         } catch (Throwable t) {
             StartupLog.log("Cap nhat: receiver LOI: " + t);
+            try { UpdateChecker.recordStep(context, "error", "receiver LOI: " + t); } catch (Exception ignored) { }
+        }
+    }
+
+    /** True when our process currently has a visible / foreground state
+     * (an activity in the foreground counts; a bare foreground service
+     * does not make a receiver's startActivity safe). */
+    private static boolean isAppForeground(Context context) {
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            for (ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses()) {
+                if (p == null || p.processName == null) continue;
+                if (p.processName.equals(context.getPackageName())) {
+                    return p.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                            || p.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
+    /** Full-screen-intent notification carrying the install-confirm
+     * intent — the BAL-exempt path when the app is in the background.
+     * The PendingIntent here is an ACTIVITY intent that needs no
+     * fill-in, so FLAG_IMMUTABLE is correct for it (unlike the
+     * PackageInstaller status PendingIntent). */
+    private void postConfirmNotification(Context context, Intent confirm) {
+        try {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel ch = new NotificationChannel(CHANNEL_UPDATE, "Karaoke — cập nhật",
+                        NotificationManager.IMPORTANCE_HIGH);
+                nm.createNotificationChannel(ch);
+            }
+            PendingIntent full = PendingIntent.getActivity(context, 4, confirm,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder b;
+            if (Build.VERSION.SDK_INT >= 26) b = new Notification.Builder(context, CHANNEL_UPDATE);
+            else b = new Notification.Builder(context);
+            Notification n = b.setContentTitle("Karaoke YouTube")
+                    .setContentText("Có bản Karaoke mới — chạm để cài đặt")
+                    .setSmallIcon(R.drawable.ic_app)
+                    .setContentIntent(full)
+                    .setFullScreenIntent(full, true)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(NOTIF_UPDATE_ID, n);
+            StartupLog.log("Cap nhat: da gui thong bao full-screen cho man hinh xac nhan");
+        } catch (Throwable t) {
+            StartupLog.log("Cap nhat: gui thong bao xac nhan LOI: " + t);
         }
     }
 }
