@@ -1647,8 +1647,8 @@ private static final String PAGE =
         " 6px;text-transform:uppercase;letter-spacing:.06em}header{display:flex;align-items:center;justify-content:space-between;padding:10px 16px 6px;border-bottom:1px solid" +
         " #26262e}header .title{display:flex;align-items:center;gap:8px;font-size:20px;font-weight:700}header .title svg{width:22px;height:22px}header" +
         " .status{color:#22c55e;font-size:13px;font-weight:600;display:flex;align-items:center;gap:5px}header .status.paused{color:#a8a8b8}header" +
-        " .dot{width:7px;height:7px;border-radius:50%;background:#22c55e}header .status.paused .dot{background:#8a8a98}.now{display:flex;align-items:center;gap:12px;padding:6px 16px" +
-        " 4px}.now img{width:84px;height:84px;object-fit:cover;border-radius:10px;background:#26262f;flex:none}.now .meta{flex:1;min-width:0}.now" +
+        " .dot{width:7px;height:7px;border-radius:50%;background:#22c55e}header .status.paused .dot{background:#8a8a98}.now{display:flex;align-items:center;gap:12px;padding:11px 16px" +
+        " 2px}.now img{width:84px;height:84px;object-fit:cover;border-radius:10px;background:#26262f;flex:none}.now .meta{flex:1;min-width:0;align-self:stretch;display:flex;flex-direction:column;justify-content:space-between}.now" +
         " .t{font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden}.now" +
         " .a{font-size:13px;color:#a8a8b8;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prog{padding:6px 16px;cursor:pointer;touch-action:none}.prog" +
         " .bar{height:2px;background:#2c2c34;border-radius:2px;overflow:hidden}.prog .bar i{display:block;height:100%;width:0%;background:#ff3b57;transition:width .25s linear}.prog" +
@@ -1671,8 +1671,8 @@ private static final String PAGE =
         " #34343f;border-top-color:#ff3b57;border-radius:50%;margin:12px auto;animation:spn .7s linear infinite}@keyframes" +
         " spn{to{transform:rotate(360deg)}}.qbar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 0}.qbar .qt{font-size:14px;font-weight:700}.qbar" +
         " button{border:1px solid #ff3b57;background:transparent;color:#ff8fa3;border-radius:10px;padding:7px" +
-        " 12px;font-size:13px;cursor:pointer}.row{display:flex;gap:12px;align-items:center;padding:6px 4px 6px 8px;border-bottom:1px solid #26262e}.row" +
-        " img{width:108px;height:80px;object-fit:cover;border-radius:6px;background:#26262f;flex:none}.row .inf{flex:1;min-width:0}.row" +
+        " 12px;font-size:13px;cursor:pointer}.row{display:flex;gap:12px;align-items:center;padding:4px 4px 4px 8px;border-bottom:1px solid #26262e}.row" +
+        " img{width:108px;height:61px;object-fit:cover;border-radius:6px;background:#26262f;flex:none}.row .inf{flex:1;min-width:0}.row" +
         " .t{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden}.row" +
         " .a{font-size:12px;color:#a8a8b8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row button{border:1px solid" +
         " #34343f;background:#1e1e28;color:#fff;border-radius:50%;width:44px;height:44px;padding:0;font-size:14px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:c" +
@@ -1713,7 +1713,7 @@ private static final String PAGE =
         " button.on{animation:navPop .18s ease}@keyframes" +
         " navPop{0%{transform:scale(.85)}100%{transform:scale(1)}}button,.row,.plrow{position:relative;overflow:hidden}.rip{position:absolute;border-radius:50%;background:rgba(255,255,255,." +
         "22);transform:scale(0);animation:ripA .45s ease-out forwards;pointer-events:none;z-index:5}@keyframes ripA{to{transform:scale(1);opacity:0}}.tabIn{animation:tabIn .18s" +
-        " ease}@keyframes tabIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}.skel{height:92px;margin:0 8px" +
+        " ease}@keyframes tabIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}.skel{height:69px;margin:0 8px" +
         " 8px;border-radius:10px;background:linear-gradient(90deg,#17171f 25%,#23232e 50%,#17171f 75%);background-size:200% 100%;animation:shim 1.1s linear infinite}@keyframes" +
         " shim{to{background-position:-200% 0}}/* v1.0.55: marquee tieu de 1 dong — chi chay khi chu tran (JS gan .mq-on), chay tren span ben trong (khong dung transform cua hang — transform do JS vuot quan ly); tam dung khi dang vuot (mq-pause) hoac keo (dragging). */.mq{display:inline-block;white-space:nowrap;will-change:transform}.mq-on .mq{animation:mqA var(--mq-dur,12s) linear infinite}@keyframes mqA{0%{transform:translateX(0)}15%{transform:translateX(0)}85%{transform:translateX(-50%)}100%{transform:translateX(-50%)}}.mq-pause .mq,.dragging .mq{animation-play-state:paused}@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}.mq-on .mq{animation:none!important}}</style></head><body><div" +
         " class=\"wrap\"><header><div class=\"title\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"" +
@@ -1723,7 +1723,7 @@ private static final String PAGE =
         " id=\"npArtist\">Tìm bài bên dưới rồi bấm Phát nhé</div><div class=\"a\" id=\"npQuality\"></div></div></div><div class=\"prog\"><div class=\"bar\"><i" +
         " id=\"progFill\"></i></div><div class=\"time\"><span id=\"progPos\">0:00</span><span id=\"progDur\">0:00</span></div></div><div class=\"ctl\"><button id=\"bPrev\"><svg viewBox=\"0" +
         " 0 24 24\" fill=\"currentColor\"><path d=\"M18 6L9.5 12 18 18z\"/><rect x=\"5.7\" y=\"6\" width=\"2.8\" height=\"12\" rx=\"1\"/></svg></button><button id=\"bPlay\"" +
-        " class=\"main\"><svg viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M8 5.5v13l11-6.5z\"/></svg></button><button id=\"bNext\"><svg viewBox=\"0 0 24 24\"" +
+        " class=\"main\"><svg viewBox=\"0 0 22 22\" fill=\"currentColor\"><path d=\"M1 1v20l20-10z\"/></svg></button><button id=\"bNext\"><svg viewBox=\"0 0 24 24\"" +
         " fill=\"currentColor\"><path d=\"M6 6l8.5 6L6 18z\"/><rect x=\"15.5\" y=\"6\" width=\"2.8\" height=\"12\" rx=\"1\"/></svg></button><div class=\"vol\"><svg viewBox=\"0 0 24 24\"" +
         " fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 9.5v5h3.5L13 19V5L7.5 9.5H4z\" fill=\"currentColor\"" +
         " stroke=\"none\"/><path d=\"M15.5 9.2a4 4 0 0 1 0 5.6M18 6.8a7.4 7.4 0 0 1 0 10.4\"/></svg><input type=\"range\" id=\"vol\" min=\"0\" max=\"100\" step=\"1\" value=\"100\"><span" +
@@ -1890,8 +1890,8 @@ private static final String PAGE =
         " có).')};$('bMic').onclick=function(){if(!SR){micFallback();return}if(micBusy)return;micBusy=true;try{var r=new" +
         " SR();r.lang='vi-VN';r.continuous=false;r.interimResults=false;r.maxAlternatives=1;r.onresult=function(e){$('q').value=e.results[0][0].transcript;doSearch()};r.onend=function(){mic" +
         "Busy=false};r.onerror=function(ev){micBusy=false;if(ev.error==='not-allowed'||ev.error==='service-not-allowed'||ev.error==='audio-capture')micFallback()};r.start()}catch(_){micBusy" +
-        "=false;micFallback()}};var IC_PLAY='<svg viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M8 5.5v13l11-6.5z\"/></svg>',IC_PAUSE='<svg viewBox=\"0 0 24 24\"" +
-        " fill=\"currentColor\"><rect x=\"6.5\" y=\"5\" width=\"3.6\" height=\"14\" rx=\"1.2\"/><rect x=\"13.9\" y=\"5\" width=\"3.6\" height=\"14\" rx=\"1.2\"/></svg>',IC_QTAB='<svg" +
+        "=false;micFallback()}};var IC_PLAY='<svg viewBox=\"0 0 22 22\" fill=\"currentColor\"><path d=\"M1 1v20l20-10z\"/></svg>',IC_PAUSE='<svg viewBox=\"0 0 22 22\"" +
+        " fill=\"currentColor\"><rect x=\"1\" y=\"1\" width=\"6.4\" height=\"20\" rx=\"1.2\"/><rect x=\"14.6\" y=\"1\" width=\"6.4\" height=\"20\" rx=\"1.2\"/></svg>',IC_QTAB='<svg" +
         " viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 6.5h9.5M4 12h9.5M4 17.5h5\"/><path" +
         " d=\"M15.8 14.6l5.7 3.4-5.7 3.4z\" fill=\"currentColor\" stroke=\"none\"/></svg>',IC_ENQ='<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"" +
         " stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 6.5h9.5M4 12h9.5M4 17.5h5\"/><path d=\"M15.8 14.6l5.7 3.4-5.7 3.4z\" fill=\"currentColor\"" +
