@@ -266,7 +266,12 @@ public class UpdateChecker {
      * anyway — the video keeps playing and the panel shows the
      * grant message). Never called on routine no-update checks:
      * only doCheck()'s code > own branch, the already-downloaded
-     * re-prompt and installUploadedApk() reach here. */
+     * re-prompt and installUploadedApk() reach here.
+     * v1.0.54: the exit itself goes via HOME (PlayerService.
+     * goHomeForUpdate), not bringActivityToFront — the old path
+     * could leave the box stuck on the lock screen (user
+     * 2026-11-29 17:10). The banner text is still set here and
+     * applies when the user comes back to the app. */
     private void exitVideoForUpdate(int code, String name, String bannerText) {
         try {
             if (prefs().getInt(KEY_EXITED_VERSION, 0) == code) return;
@@ -657,6 +662,10 @@ public class UpdateChecker {
                     .build();
             nm.notify(NOTIF_UPDATE_ID, n);
             StartupLog.log("Cap nhat: da gui thong bao cai dat (" + remoteName + ")");
+            // v1.0.54: say plainly that the installer screen is
+            // being opened (the next log lines come from
+            // InstallStatusReceiver / AutoInstallService).
+            StartupLog.log("Cap nhat: dang mo man hinh cai dat (" + remoteName + ")");
             // v1.0.42: session install (see installViaSession). The old
             // direct startActivity(it) is deliberately gone — it was
             // silently dropped on this box.
@@ -827,6 +836,14 @@ public class UpdateChecker {
             if (Build.VERSION.SDK_INT >= 31) statusFlags |= 0x02000000; // FLAG_MUTABLE
             PendingIntent statusPi = PendingIntent.getBroadcast(ctx, 3, statusIntent, statusFlags);
             AutoInstallService.setPendingUpdate(true);
+            // v1.0.54: say NOW whether the auto-install service is
+            // actually enabled — if it is not, the installer will
+            // sit at "Cài đặt" until the user taps it by hand, and
+            // the log must say why instead of staying silent.
+            StartupLog.log("Cap nhat: AutoInstall "
+                    + (AutoInstallService.isEnabled(ctx)
+                            ? "dang bat"
+                            : "CHUA bat — can bat trong Cai dat > Tro nang (Karaoke Auto-Install)"));
             session.commit(statusPi.getIntentSender());
             recordStep(ctx, "session-committed", "");
             StartupLog.log("Cap nhat: commit session " + sessionId);

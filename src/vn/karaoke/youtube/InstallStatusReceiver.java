@@ -103,6 +103,14 @@ public class InstallStatusReceiver extends BroadcastReceiver {
                     // activity start, API 30) the foreground activity
                     // retries it on its next onResume.
                     int code = UpdateChecker.pendingInstallCode(context);
+                    // v1.0.54: say NOW whether the auto-install
+                    // service is actually enabled — if it is not,
+                    // the installer will sit at "Cài đặt" until
+                    // the user taps it by hand.
+                    StartupLog.log("Cap nhat: AutoInstall "
+                            + (AutoInstallService.isEnabled(context)
+                                    ? "dang bat"
+                                    : "CHUA bat — can bat trong Cai dat > Tro nang (Karaoke Auto-Install)"));
                     UpdateChecker.setConfirmPending(context, code,
                             confirm.toUri(Intent.URI_INTENT_SCHEME));
                     UpdateChecker.recordStep(context, "confirm-waiting", "");

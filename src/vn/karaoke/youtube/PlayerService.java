@@ -859,16 +859,49 @@ public class PlayerService extends Service {
      * user watches "Đang tải bản cập nhật…" and the installer can
      * open without the video in the way. Called by UpdateChecker
      * ONLY when a real new version was found (never on routine
-     * no-update checks). */
+     * no-update checks).
+     * v1.0.54: exit via HOME, not bringActivityToFront. The old
+     * path (startActivity KaraokeActivity from the service, then a
+     * full-screen-intent notification ~1 s later when the activity
+     * still was not foreground) left the box stuck on the LOCK
+     * SCREEN (user 2026-11-29 17:10): a full-screen intent fired
+     * while the screen was off/locked wakes the device and shows
+     * the activity over the keyguard, and on this box the remote
+     * cannot get past it. Going HOME instead puts the launcher in
+     * front with no keyguard involvement at all; the installer
+     * confirmation then opens on top of Home, and the update
+     * banner still applies when the user comes back to the app
+     * (KaraokeActivity.onResume/poll, unchanged). No full-screen
+     * intent is posted from this step anymore. */
     public void exitVideoForUpdate(String versionName) {
         try {
             StartupLog.log("Cap nhat: thoat video de cap nhat " + versionName);
             stopForUpdate();
             videoOverlayDismissedByUser = false;
             hideVideoOverlay();
-            bringActivityToFront("update", versionName);
+            goHomeForUpdate(versionName);
         } catch (Throwable t) {
             StartupLog.log("Cap nhat: thoat video LOI: " + t);
+        }
+    }
+
+    /** v1.0.54: exit to the Android HOME screen for an update (see
+     * exitVideoForUpdate). A plain HOME intent from the service is
+     * never blocked by the background-activity-start restriction
+     * (the launcher is always startable) and never touches the
+     * keyguard, unlike bringActivityToFront's full-screen-intent
+     * fallback. Logged step by step so the next install proves
+     * the exit happened. */
+    public void goHomeForUpdate(String versionName) {
+        try {
+            StartupLog.log("Cap nhat: thoat video ve Home " + versionName);
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            home.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(home);
+            StartupLog.log("Cap nhat: da ve Home");
+        } catch (Throwable t) {
+            StartupLog.log("Cap nhat: ve Home LOI: " + t);
         }
     }
 
