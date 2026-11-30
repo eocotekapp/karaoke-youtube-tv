@@ -1733,7 +1733,15 @@ public class RemoteServer {
      * margins 8px. Queue rows / playlist tracks keep their round
      * buttons; now-playing controls stay round (48px/pause 56px).
      * search rows swipe-right add-to-queue, playlist bottom sheet,
-     * paste row, all /api/* call sites via post(). */
+     * paste row, all /api/* call sites via post().
+     * v1.0.63: enqueue feedback — nut +Queue thanh dau ✓ xanh ~1s,
+     * hang pulse xanh 1 nhip, toast "Đã thêm vào hàng chờ ✓" canh
+     * giua bang margin auto (khong dung left:50%+translate), tu tat
+     * sau 2.6s; loi thi toast do. Loading spinner thong nhat (.spin):
+     * tim kiem, tai them (bMore/chMore), mo kenh, playlist, lan dau
+     * mo panel (spinner o header status). Sua loi CSS: thua 1 dau '}'
+     * ngay truoc #toast khien toan bo rule #toast bi bo qua tren
+     * iPhone (toast hien dang text tron, lech trai, khong co nen). */
 private static final String PAGE =
         "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\"" +
         " content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\"><title>Karaoke · Điều khiển từ" +
@@ -1765,14 +1773,14 @@ private static final String PAGE =
         " button.on{background:#ff3b57;border-color:#ff3b57;font-weight:700}.chrow img{width:64px;height:64px;border-radius:50%!important}.plbar" +
         " img{width:32px;height:32px;border-radius:50%;object-fit:cover;flex:none;background:#26262f}.spin{width:18px;height:18px;border:2px solid" +
         " #34343f;border-top-color:#ff3b57;border-radius:50%;margin:12px auto;animation:spn .7s linear infinite}@keyframes" +
-        " spn{to{transform:rotate(360deg)}}.qbar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 0}.qbar .qt{font-size:14px;font-weight:700}.qbar" +
+        " spn{to{transform:rotate(360deg)}}.spin.sm{width:14px;height:14px;margin:0;flex:none}.loadrow{display:flex;align-items:center;gap:8px;color:#8a8a99;font-size:13.5px;padding:6px 8px}@keyframes enqPulse{0%{background-color:#0b0b10}35%{background-color:#173a24}100%{background-color:#0b0b10}}.row.enq-pulse{animation:enqPulse .9s ease}.qbar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 0}.qbar .qt{font-size:14px;font-weight:700}.qbar" +
         " button{border:1px solid #ff3b57;background:transparent;color:#ff8fa3;border-radius:10px;padding:7px" +
         " 12px;font-size:13px;cursor:pointer}.row{display:flex;gap:12px;align-items:center;padding:4px 4px 4px 8px;border-bottom:1px solid #26262e}.row" +
         " img{width:108px;height:61px;object-fit:cover;border-radius:6px;background:#26262f;flex:none}.row .inf{flex:1;min-width:0}.row" +
         " .t{font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden}.row" +
         " .a{font-size:12px;color:#a8a8b8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row button{border:1px solid" +
         " #34343f;background:#1e1e28;color:#fff;border-radius:50%;width:44px;height:44px;padding:0;font-size:14px;white-space:nowrap;display:inline-flex;align-items:center;justify-content:c" +
-        "enter;flex:none;cursor:pointer}.row button.txt{width:auto;min-width:44px;height:44px;border-radius:22px;padding:0 14px}.row button.go{background:#ff3b57;border-color:#ff3b57;font-weight:700}.row button svg{width:19px;height:19px;display:block}.row .acts{display:inline-flex;gap:6px;align-items:center;flex:none;align-self:flex-end}.row .sub{display:flex;align-items:center;gap:6px}.row .sub .a{margin-top:0;flex:1;min-width:0}.row .sub .acts{align-self:center}.row button.flat{border:0;background:transparent;box-shadow:none;width:36px;height:44px;padding:0;border-radius:8px}.row button.flat.go{background:transparent;border-color:transparent;color:#ff3b57}.row button.flat.enq{color:#a8a8b8}.row button.flat svg{width:22px;height:22px;display:block}.row.now{outline:2px" +
+        "enter;flex:none;cursor:pointer}.row button.txt{width:auto;min-width:44px;height:44px;border-radius:22px;padding:0 14px}.row button.go{background:#ff3b57;border-color:#ff3b57;font-weight:700}.row button svg{width:19px;height:19px;display:block}.row .acts{display:inline-flex;gap:6px;align-items:center;flex:none;align-self:flex-end}.row .sub{display:flex;align-items:center;gap:6px}.row .sub .a{margin-top:0;flex:1;min-width:0}.row .sub .acts{align-self:center}.row button.flat{border:0;background:transparent;box-shadow:none;width:36px;height:44px;padding:0;border-radius:8px}.row button.flat.go{background:transparent;border-color:transparent;color:#ff3b57}.row button.flat.enq{color:#a8a8b8}.row button.flat.enq-ok{color:#22c55e;font-size:20px;font-weight:700}.row button.flat svg{width:22px;height:22px;display:block}.row.now{outline:2px" +
         " solid #ff3b57;outline-offset:-2px;border-radius:10px}.row{touch-action:pan-y}.drag{cursor:grab;touch-action:none;color:#666672;font-size:15px;line-height:1;padding:0 0 0" +
         " 1px;user-select:none;-webkit-user-select:none}.drag svg{width:15px;height:15px;display:block}.row.dragging{opacity:.94;box-shadow:0 10px 24px" +
         " rgba(0,0,0,.55);z-index:3;position:relative}.swrap{position:relative;overflow:hidden;border-bottom:1px solid #26262e}.swrap" +
@@ -1780,7 +1788,7 @@ private static final String PAGE =
         "5px;font-weight:700;opacity:0;pointer-events:none;padding:0 8px}.swlab" +
         " svg{width:18px;height:18px;flex:none}.swl{justify-content:flex-start;color:#ff8fa3;background:rgba(255,59,87,.16)}.swr{justify-content:flex-end;color:#b3adff;background:rgba(120,1" +
         "10,255,.16)}.swrap.now{outline:2px solid #ff3b57;outline-offset:-2px;border-radius:10px}.swrap.dragging{opacity:.94;box-shadow:0 10px 24px" +
-        " rgba(0,0,0,.55);z-index:3}.empty{color:#8a8a99;font-size:13.5px;padding:6px 8px}.more{display:block;width:calc(100% - 16px);margin:10px 8px" +
+        " rgba(0,0,0,.55);z-index:3}.empty{color:#8a8a99;font-size:13.5px;padding:6px 8px}.more{display:flex;align-items:center;justify-content:center;gap:8px;width:calc(100% - 16px);margin:10px 8px" +
         " 0;padding:12px;border-radius:12px;border:1px solid" +
         " #34343f;background:#1e1e28;color:#fff;font-size:14px;cursor:pointer}.sysrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;padding:6px 16px}.sysrow" +
         " .lbl{font-size:13.5px;color:#b9b9c7;margin-right:2px}.sysrow button{border:1px solid #34343f;background:#1e1e28;color:#fff;border-radius:10px;padding:8px" +
@@ -1793,10 +1801,9 @@ private static final String PAGE =
         " 12px;font-size:15px;margin:0 0 8px;cursor:pointer;font-family:inherit}.plbar{display:flex;align-items:center;gap:10px;margin-top:10px;padding:0 16px}.plbar button{border:1px" +
         " solid #34343f;background:#1e1e28;color:#fff;border-radius:10px;padding:8px 12px;font-size:13.5px;flex:none;cursor:pointer}.plbar" +
         " span{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#plists{padding:0 16px}#plTracks{padding:0 8px}" +
-        "}#toast{position:fixed;left:50%;transform:translate(-50%,8px);bottom:calc(44px + 22px + env(safe-area-inset-bottom));background:#26262f;border:1px solid" +
-        " #3a3a48;color:#fff;padding:9px 14px;border-radius:999px;font-size:14px;z-index:70;display:block;opacity:0;visibility:hidden;max-width:88vw;white-space:nowrap;overflow:hidden;text-" +
-        "overflow:ellipsis;transition:opacity .18s ease,transform .18s ease,visibility" +
-        " .18s;pointer-events:none}#toast.show{opacity:1;visibility:visible;transform:translate(-50%,0)}nav{position:fixed;left:0;right:0;bottom:0;height:44px;background:#0b0b10;border-top:" +
+        "#toast{position:fixed;left:0;right:0;margin-left:auto;margin-right:auto;width:-webkit-max-content;width:max-content;max-width:calc(100vw - 32px);bottom:calc(44px + 22px + env(safe-area-inset-bottom));background:#26262f;border:1px solid" +
+        " #3a3a48;color:#fff;padding:9px 16px;border-radius:999px;font-size:14px;line-height:1.35;text-align:center;z-index:70;display:block;opacity:0;visibility:hidden;white-space:normal;overflow-wrap:break-word;transform:translateY(8px);transition:opacity .18s ease,transform .18s ease,visibility" +
+        " .18s;pointer-events:none}#toast.show{opacity:1;visibility:visible;transform:translateY(0)}#toast.err{background:#3a1d22;border-color:#ff3b57;color:#ffd7dd}nav{position:fixed;left:0;right:0;bottom:0;height:44px;background:#0b0b10;border-top:" +
         "1px solid #26262e;z-index:40}nav .in{max-width:640px;margin:0 auto;display:flex;height:100%}nav" +
         " button{flex:1;background:none;border:0;color:#8a8a98;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;position:relative;font-family:inherit;cur" +
         "sor:pointer;padding:0}nav button.on{color:#ff3b57}nav button svg{width:18px;height:18px;display:block}nav button .lb{font-size:10px;line-height:1;font-weight:600}nav button" +
@@ -1814,8 +1821,8 @@ private static final String PAGE =
         " shim{to{background-position:-200% 0}}/* v1.0.55: marquee tieu de 1 dong — chi chay khi chu tran (JS gan .mq-on), chay tren span ben trong (khong dung transform cua hang — transform do JS vuot quan ly); tam dung khi dang vuot (mq-pause) hoac keo (dragging). */.mq{display:inline-block;white-space:nowrap;will-change:transform}.mq-on .mq{animation:mqA var(--mq-dur,12s) linear infinite}@keyframes mqA{0%{transform:translateX(0)}15%{transform:translateX(0)}85%{transform:translateX(-50%)}100%{transform:translateX(-50%)}}.mq-pause .mq,.dragging .mq{animation-play-state:paused}@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}.mq-on .mq{animation:none!important}}</style></head><body><div" +
         " class=\"wrap\"><header><div class=\"title\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"" +
         " stroke-linejoin=\"round\"><path d=\"M4 16v-3.2a8 8 0 0 1 16 0V16\"/><rect x=\"3\" y=\"14.5\" width=\"4.4\" height=\"6.4\" rx=\"2.2\"/><rect x=\"16.6\" y=\"14.5\" width=\"4.4\"" +
-        " height=\"6.4\" rx=\"2.2\"/></svg> Karaoke</div><div class=\"status paused\" id=\"hdrStatus\"><span class=\"dot\"></span><span id=\"hdrStatusTxt\">Chưa" +
-        " phát</span></div></header><div class=\"now\"><img id=\"npImg\" alt=\"\"><div class=\"meta\"><div class=\"t\" id=\"npTitle\"><span class=\"mq\">Chưa phát bài nào</span></div><div class=\"a\"" +
+        " height=\"6.4\" rx=\"2.2\"/></svg> Karaoke</div><div class=\"status paused\" id=\"hdrStatus\"><span class=\"dot\"></span><span class=\"spin sm\" id=\"hdrSpin\"></span><span id=\"hdrStatusTxt\">Đang" +
+        " tải…</span></div></header><div class=\"now\"><img id=\"npImg\" alt=\"\"><div class=\"meta\"><div class=\"t\" id=\"npTitle\"><span class=\"mq\">Chưa phát bài nào</span></div><div class=\"a\"" +
         " id=\"npArtist\">Tìm bài bên dưới rồi bấm Phát nhé</div><div class=\"a\" id=\"npQuality\"></div></div></div><div class=\"prog\"><div class=\"bar\"><i" +
         " id=\"progFill\"></i></div><div class=\"time\"><span id=\"progPos\">0:00</span><span id=\"progDur\">0:00</span></div></div><div class=\"ctl\"><button id=\"bPrev\"><svg viewBox=\"0" +
         " 0 24 24\" fill=\"currentColor\"><path d=\"M18 6L9.5 12 18 18z\"/><rect x=\"5.7\" y=\"6\" width=\"2.8\" height=\"12\" rx=\"1\"/></svg></button><button id=\"bPlay\"" +
@@ -1888,7 +1895,7 @@ private static final String PAGE =
         " itemRow(it,actions,opts){var d=document.createElement('div');d.className='row';d.innerHTML=(opts&&opts.drag?'<div class=\"drag\">'+IC_DRAG+'</div>':'')+'<img" +
         " src=\"'+esc(it.thumb)+'\"><div class=\"inf\"><div class=\"t\"><span class=\"mq\">'+esc(it.title)+'</span></div><div class=\"sub\"><div class=\"a\">'+esc(it.artist)+(it.duration?' ·" +
         " '+fmt(it.duration):'')+'</div></div></div>';var _mq=d.querySelector('.mq');if(_mq)_mq._orig=it.title;var acts=document.createElement('span');acts.className='acts';actions.forEach(function(a){var btn=document.createElement('button');if(a.icon)btn.innerHTML=a.icon;else" +
-        " btn.textContent=a.label;if(a.label)btn.title=a.label;if(a.cls)btn.className=a.cls;btn.onclick=function(){a.fn()};acts.appendChild(btn)});d.querySelector('.sub').appendChild(acts);if(opts&&(opts.swipeDel||opts.swipePl||opts.s" +
+        " btn.textContent=a.label;if(a.label)btn.title=a.label;if(a.cls)btn.className=a.cls;btn.onclick=function(){a.fn(btn,d)};acts.appendChild(btn)});d.querySelector('.sub').appendChild(acts);if(opts&&(opts.swipeDel||opts.swipePl||opts.s" +
         "wipeEnq)){var w=document.createElement('div');w.className='swrap';var l1=document.createElement('div');l1.className='swlab" +
         " swl';l1.innerHTML=IC_TRASH+'<span>Xoá</span>';if(opts.swipeEnq&&!opts.swipeDel)l1.innerHTML=IC_ENQ+'<span>Thêm vào hàng chờ</span>';var" +
         " l2=document.createElement('div');l2.className='swlab swr';l2.innerHTML=IC_PL+'<span>Thêm" +
@@ -1900,9 +1907,9 @@ private static final String PAGE =
         " if(Math.abs(my)>12){act=false;swiping=false;d.classList.remove('mq-pause');return}}if(mode===1){dx=mx;d.style.transform='translateX('+dx+'px)';if(L)L.style.opacity=dx>0?Math.min(1,dx/84):0;if(R)R.style.opacity=" +
         "dx<0?Math.min(1,-dx/84):0}});function end(){swiping=false;d.classList.remove('mq-pause');if(!act)return;act=false;d.style.transition='transform .18s';if(mode===1&&dx>84&&opts.swipeDel){var" +
         " idx=+(d.closest('.swrap')||d).dataset.idx;d.style.transform='translateX(105%)';setTimeout(function(){post('/api/control',{action:'remove',index:idx}).then(refresh)},170)}else" +
-        " if(mode===1&&dx>84&&opts.swipeEnq){post('/api/enqueue',it).then(function(){toast('Đã thêm vào hàng chờ');refresh()});d.style.transform=''}else" +
+        " if(mode===1&&dx>84&&opts.swipeEnq){enqAdd(it,null,d);d.style.transform=''}else" +
         " if(mode===1&&dx<-84&&opts.swipePl){openPl(it);d.style.transform=''}else" +
-        " d.style.transform='';if(L)L.style.opacity=0;if(R)R.style.opacity=0;dx=0;mode=0}d.addEventListener('pointerup',end);d.addEventListener('pointercancel',end)}function fitMarquee(t,force){try{var s=t.querySelector('.mq');if(!s)return;var txt=s._orig||s.textContent;if(t.classList.contains('mq-on')){if((s._w1||0)>t.clientWidth+1){if(force){var dur0=Math.min(20,Math.max(6,(s._w1||0)/40/0.7));t.style.setProperty('--mq-dur',dur0.toFixed(1)+'s')}return}s.textContent=txt;t.classList.remove('mq-on');t.style.removeProperty('--mq-dur');return}if(t.scrollWidth<=t.clientWidth+1)return;var w1=t.scrollWidth;s._w1=w1;var sep='\u00A0\u00A0\u00A0';s.textContent=txt+sep+txt+sep;t.classList.add('mq-on');var unit=(s.scrollWidth||w1*2)/2;var dur=Math.min(20,Math.max(6,unit/40/0.7));t.style.setProperty('--mq-dur',dur.toFixed(1)+'s')}catch(_){}}function fitAll(box,force){if(!box)return;var ts=box.querySelectorAll('.t');for(var i=0;i<ts.length;i++)fitMarquee(ts[i],force)}function setMqTitle(el,txt){var s=el.querySelector('.mq');if(!s){el.textContent=txt;return}if(s._orig===txt)return;s.textContent=txt;s._orig=txt;s._w1=0;el.classList.remove('mq-on');el.style.removeProperty('--mq-dur');fitMarquee(el)}function updCount(){var n=0;try{if($('chView').style.display!=='none')n=Object.keys(chSeen).length;else n=Object.keys(seenIds).length}catch(_){}$('resCount').textContent=n>0?n+' kết quả':''}function" +
+        " d.style.transform='';if(L)L.style.opacity=0;if(R)R.style.opacity=0;dx=0;mode=0}d.addEventListener('pointerup',end);d.addEventListener('pointercancel',end)}function fitMarquee(t,force){try{var s=t.querySelector('.mq');if(!s)return;var txt=s._orig||s.textContent;if(t.classList.contains('mq-on')){if((s._w1||0)>t.clientWidth+1){if(force){var dur0=Math.min(20,Math.max(6,(s._w1||0)/40/0.7));t.style.setProperty('--mq-dur',dur0.toFixed(1)+'s')}return}s.textContent=txt;t.classList.remove('mq-on');t.style.removeProperty('--mq-dur');return}if(t.scrollWidth<=t.clientWidth+1)return;var w1=t.scrollWidth;s._w1=w1;var sep='\u00A0\u00A0\u00A0';s.textContent=txt+sep+txt+sep;t.classList.add('mq-on');var unit=(s.scrollWidth||w1*2)/2;var dur=Math.min(20,Math.max(6,unit/40/0.7));t.style.setProperty('--mq-dur',dur.toFixed(1)+'s')}catch(_){}}function fitAll(box,force){if(!box)return;var ts=box.querySelectorAll('.t');for(var i=0;i<ts.length;i++)fitMarquee(ts[i],force)}function setMqTitle(el,txt){var s=el.querySelector('.mq');if(!s){el.textContent=txt;return}if(s._orig===txt)return;s.textContent=txt;s._orig=txt;s._w1=0;el.classList.remove('mq-on');el.style.removeProperty('--mq-dur');fitMarquee(el)}function updCount(){var n=0;try{if($('chView').style.display!=='none')n=Object.keys(chSeen).length;else n=Object.keys(seenIds).length}catch(_){}$('resCount').textContent=n>0?n+' kết quả':''}var firstState=false;function" +
         " refresh(){fetch('/api/state').then(function(r){return r.json()}).then(function(s){var" +
         " c=s.current;if(c){setMqTitle($('npTitle'),c.title||'');$('npArtist').textContent=c.artist||'';$('npQuality').textContent=(s.videoQuality||'')?((s.videoQuality||'')+' ·" +
         " '+(s.videoWidth||0)+'×'+(s.videoHeight||0)):'';$('npImg').src=c.thumb||'';curDur=s.duration||0;if(!seekDrag){$('progPos').textContent=fmt(s.position);$('progDur').textContent=fmt(" +
@@ -1915,7 +1922,7 @@ private static final String PAGE =
         "ng){var q=$('queue');var qSig=(s.queue||[]).map(function(it){return it.id}).join(',')+'|'+s.index;if(q.dataset.qSig!==qSig){q.dataset.qSig=qSig;q.innerHTML='';if(!s.queue||!s.queue.length){q.innerHTML='<div class=\"empty\">Hàng chờ đang trống.</div>'}s.queue&&s.queue.forEach(function(it,i){var" +
         " row=itemRow(it,[{icon:IC_PLAY,label:i===s.index?'Đang" +
         " phát':'Phát',cls:i===s.index?'go':'',fn:function(){post('/api/control',{action:'jump',index:i}).then(refresh)}}],{drag:1,swipeDel:1,swipePl:1});row.dataset.idx=i;if(i===s.index)ro" +
-        "w.className+=' now';q.appendChild(row)});fitAll(q)}}}).catch(function(){})}var curQ='',curType='all',curCont='',searchDone=false,searchBusy=false,seenIds={};function" +
+        "w.className+=' now';q.appendChild(row)});fitAll(q)}}if(!firstState){firstState=true;var hs=$('hdrSpin');if(hs)hs.style.display='none'}}).catch(function(){if(!firstState){firstState=true;var hs=$('hdrSpin');if(hs)hs.style.display='none';$('hdrStatusTxt').textContent='Mất kết nối'}})}var curQ='',curType='all',curCont='',searchDone=false,searchBusy=false,seenIds={};function" +
         " showTab(w){$('tabSearch').style.display=w==='search'?'':'none';$('tabQueue').style.display=w==='queue'?'':'none';$('tabPl').style.display=w==='pl'?'':'none';$('tabSettings').style" +
         ".display=w==='settings'?'':'none';$('tabBtnSearch').className=w==='search'?'on':'';$('tabBtnQueue').className=w==='queue'?'on':'';$('tabBtnPl').className=w==='pl'?'on':'';$('tabBtn" +
         "Settings').className=w==='settings'?'on':'';if(w==='pl'){if(plOpenId)openPlist(plOpenId,plOpenName);else loadPlists()}if(w==='settings'){if(adminToken())updFoot();else" +
@@ -1923,11 +1930,11 @@ private static final String PAGE =
         " p.offsetWidth;p.classList.add('tabIn');if(w==='search'){fitAll($('results'));fitAll($('chResults'))}else if(w==='queue'){fitAll($('queue'))}}}$('tabBtnSearch').onclick=function(){showTab('search')};$('tabBtnQueue').onclick=function(){showTab('queue')};$('tabBtnPl').onclick=functio" +
         "n(){showTab('pl')};$('tabBtnSettings').onclick=function(){showTab('settings')};function resultRow(it){return" +
         " itemRow(it,[{icon:IC_PLAY,label:'Phát',cls:'go flat',fn:function(){post('/api/playnow',it).then(refresh)}},{icon:IC_ENQ,label:'+" +
-        " Chờ',cls:'flat enq',fn:function(){post('/api/enqueue',it).then(refresh)}}],{swipePl:1,swipeEnq:1})}function channelRow(it){var sub=[it.subs||'',it.videoCount||''].filter(function(x){return" +
+        " Chờ',cls:'flat enq',fn:function(btn,row){enqAdd(it,btn,row)}}],{swipePl:1,swipeEnq:1})}function channelRow(it){var sub=[it.subs||'',it.videoCount||''].filter(function(x){return" +
         " x}).join(' · ');var d=document.createElement('div');d.className='row chrow';d.innerHTML='<img src=\"'+esc(it.thumb)+'\"><div class=\"inf\"><div" +
         " class=\"t\"><span class=\"mq\">'+esc(it.title)+'</span></div><div class=\"a\">'+esc(sub)+'</div></div>';var _mq=d.querySelector('.mq');if(_mq)_mq._orig=it.title;var b=document.createElement('button');b.className='go txt';b.textContent='Xem" +
         " kênh';b.onclick=function(){openChannel(it)};d.appendChild(b);d.onclick=function(e){if(e.target.closest('button'))return;openChannel(it)};return d}function" +
-        " loadPage(){if(searchBusy||searchDone||!curQ)return;searchBusy=true;var first=!curCont;var skels=[];if(!first){$('bMore').textContent='Đang tải thêm…';for(var sk=0;sk<2;sk++){var" +
+        " loadPage(){if(searchBusy||searchDone||!curQ)return;searchBusy=true;var first=!curCont;var skels=[];if(!first){$('bMore').innerHTML='<span class=\"spin sm\"></span>Đang tải thêm…';for(var sk=0;sk<2;sk++){var" +
         " sd=document.createElement('div');sd.className='skel';$('results').appendChild(sd);skels.push(sd)}}$('searchSpin').style.display=first?'none':'';fetch('/api/search?q='+encodeURICom" +
         "ponent(curQ)+'&type='+curType+(curCont?'&continuation='+encodeURIComponent(curCont):'')).then(function(r){return" +
         " r.json()}).then(function(s){searchBusy=false;$('searchSpin').style.display='none';skels.forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});if(!s.ok){if(first){searchDone=true" +
@@ -1940,17 +1947,16 @@ private static final String PAGE =
         " thêm kết quả';if(first)$('results').innerHTML='<div class=\"empty\">Mất kết nối tới thiết bị.</div>'})}function extractId(t){var" +
         " m=t.match(/(?:youtube\\.com\\/(?:watch\\?[^\\s]*v=|shorts\\/|embed\\/|live\\/)|youtu\\.be\\/)([A-Za-z0-9_-]{11})/);if(m)return m[1];return" +
         " /^[A-Za-z0-9_-]{11}$/.test(t)?t:null}function doSearch(){var" +
-        " q=$('q').value.trim();if(!q)return;if(extractId(q)){pasteLink(q,'now');return}curQ=q;curCont='';searchDone=false;seenIds={};closeChannel();$('results').innerHTML='<div" +
-        " class=\"empty\">Đang tìm…</div>';$('bMore').style.display='none';loadPage()}document.querySelectorAll('#typeChips" +
+        " q=$('q').value.trim();if(!q)return;if(extractId(q)){pasteLink(q,'now');return}curQ=q;curCont='';searchDone=false;seenIds={};closeChannel();$('results').innerHTML='<div class=\"loadrow\"><span class=\"spin sm\"></span>Đang tìm…</div>';$('bMore').style.display='none';loadPage()}document.querySelectorAll('#typeChips" +
         " button').forEach(function(b){b.onclick=function(){if(curType===b.dataset.t)return;curType=b.dataset.t;document.querySelectorAll('#typeChips" +
         " button').forEach(function(x){x.className=x.dataset.t===curType?'on':''});if(curQ)doSearch()}});var chId='',chCont='',chDone=false,chBusy=false,chSeen={};function" +
         " closeChannel(){$('chView').style.display='none';$('results').style.display='';$('bMore').style.display=searchDone?'none':'';$('moreSentinel').style.display='';var" +
         " r=$('results');r.classList.remove('tabIn');void r.offsetWidth;r.classList.add('tabIn');updCount();fitAll(r)}function" +
         " openChannel(it){chId=it.id;chCont='';chDone=false;chSeen={};$('chAvatar').src=it.thumb||'';$('chName').textContent=it.title||'';$('chSubs').textContent=[it.subs||'',it.videoCount|" +
-        "|''].filter(function(x){return x}).join(' · ');$('chResults').innerHTML='<div class=\"empty\">Đang tải" +
+        "|''].filter(function(x){return x}).join(' · ');$('chResults').innerHTML='<div class=\"loadrow\"><span class=\"spin sm\"></span>Đang tải" +
         " video…</div>';$('results').style.display='none';$('bMore').style.display='none';$('moreSentinel').style.display='none';$('chView').style.display='';$('chView').classList.remove('t" +
         "abIn');void $('chView').offsetWidth;$('chView').classList.add('tabIn');loadChPage()}function loadChPage(){if(chBusy||chDone||!chId)return;chBusy=true;var first=!chCont;var" +
-        " cskels=[];if(!first){$('chMore').textContent='Đang tải thêm…';for(var ck=0;ck<2;ck++){var" +
+        " cskels=[];if(!first){$('chMore').innerHTML='<span class=\"spin sm\"></span>Đang tải thêm…';for(var ck=0;ck<2;ck++){var" +
         " cd=document.createElement('div');cd.className='skel';$('chResults').appendChild(cd);cskels.push(cd)}}$('chSpin').style.display=first?'none':'';fetch('/api/channel/videos?channelId" +
         "='+encodeURIComponent(chId)+(chCont?'&continuation='+encodeURIComponent(chCont):'')).then(function(r){return" +
         " r.json()}).then(function(s){chBusy=false;$('chSpin').style.display='none';cskels.forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x)});if(!s.ok){if(first){chDone=true;$('chMore'" +
@@ -1996,9 +2002,9 @@ private static final String PAGE =
         " stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 7h16M9 7V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v2M6.5 7l1 12A1.5 1.5 0 0 0 9 20.5h6a1.5 1.5 0 0 0" +
         " 1.5-1.5l1-12M10 11v6M14 11v6\"/></svg>',IC_DRAG='<svg viewBox=\"0 0 24 24\" fill=\"currentColor\"><circle cx=\"9\" cy=\"6.5\" r=\"1.7\"/><circle cx=\"15\" cy=\"6.5\"" +
         " r=\"1.7\"/><circle cx=\"9\" cy=\"12\" r=\"1.7\"/><circle cx=\"15\" cy=\"12\" r=\"1.7\"/><circle cx=\"9\" cy=\"17.5\" r=\"1.7\"/><circle cx=\"15\" cy=\"17.5\"" +
-        " r=\"1.7\"/></svg>';var plItem=null,toastTimer=0;function toast(m){var" +
-        " t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(function(){t.classList.remove('show')},2600)}function" +
-        " openPl(it){plItem=it;$('plList').innerHTML='<div class=\"note\">Đang tải…</div>';$('plSheet').classList.add('open');fetch('/api/playlists').then(function(r){return" +
+        " r=\"1.7\"/></svg>';var plItem=null,toastTimer=0;function toast(m,err){var" +
+        " t=$('toast');t.textContent=m;t.classList.toggle('err',!!err);t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(function(){t.classList.remove('show')},2600)}/* v1.0.63: them vao hang cho — nut thanh dau ✓ xanh ~1s, hang pulse 1 nhip, toast co ✓; loi thi toast do, khong im lang. */function enqAdd(it,btn,row){if(btn){btn.classList.add('enq-ok');btn.innerHTML='✓'}post('/api/enqueue',it).then(function(s){if(s&&!s.error){toast('Đã thêm vào hàng chờ ✓');if(row){row.classList.remove('enq-pulse');void row.offsetWidth;row.classList.add('enq-pulse')}refresh()}else toast('Không thêm được vào hàng chờ',true);if(btn)setTimeout(function(){btn.classList.remove('enq-ok');btn.innerHTML=IC_ENQ},1000)}).catch(function(){toast('Không thêm được vào hàng chờ',true);if(btn)setTimeout(function(){btn.classList.remove('enq-ok');btn.innerHTML=IC_ENQ},1000)})}function" +
+        " openPl(it){plItem=it;$('plList').innerHTML='<div class=\"loadrow\"><span class=\"spin sm\"></span>Đang tải…</div>';$('plSheet').classList.add('open');fetch('/api/playlists').then(function(r){return" +
         " r.json()}).then(function(s){var box=$('plList');box.innerHTML='';(s.playlists||[]).forEach(function(pl){var" +
         " b=document.createElement('button');b.className='plrow';b.textContent=pl.name+' · '+pl.count+' bài';b.onclick=function(){addToPl(pl.id,'')};box.appendChild(b)});var" +
         " nb=document.createElement('button');nb.className='plrow';nb.textContent='＋ Tạo playlist mới';nb.onclick=function(){var n=prompt('Tên playlist" +
@@ -2013,12 +2019,12 @@ private static final String PAGE =
         " rows=[].slice.call($('queue').children).filter(function(r){return r!==row});var to=0;rows.forEach(function(r){var" +
         " b=r.getBoundingClientRect();if(e.clientY>b.top+b.height/2)to++});qDrag=null;if(to!==from)post('/api/control',{action:'move',from:from,to:to}).then(refresh);else" +
         " refresh()});document.addEventListener('pointercancel',function(){if(qDrag){qDrag.row.style.transform='';qDrag.row.classList.remove('dragging');qDrag=null;refresh()}});var" +
-        " plOpenId=null,plOpenName='';function loadPlists(){fetch('/api/playlists').then(function(r){return r.json()}).then(function(s){var box=$('plists');box.innerHTML='';var" +
+        " plOpenId=null,plOpenName='';function loadPlists(){$('plists').innerHTML='<div class=\"loadrow\"><span class=\"spin sm\"></span>Đang tải…</div>';fetch('/api/playlists').then(function(r){return r.json()}).then(function(s){var box=$('plists');box.innerHTML='';var" +
         " arr=s.playlists||[];if(!arr.length)box.innerHTML='<div class=\"empty\">Chưa có playlist nào. Bấm nút bên dưới để tạo mới, hoặc vuốt trái một bài rồi thêm vào" +
         " playlist.</div>';arr.forEach(function(pl){var b=document.createElement('button');b.className='plrow';b.textContent=pl.name+' · '+pl.count+'" +
         " bài';b.onclick=function(){openPlist(pl.id,pl.name)};box.appendChild(b)})}).catch(function(){$('plists').innerHTML='<div class=\"empty\">Mất kết nối tới thiết" +
         " bị.</div>'})}function openPlist(id,name){plOpenId=id;plOpenName=name||'';$('plHome').style.display='none';$('plDetail').style.display='';$('plName').textContent=plOpenName;$('plTr" +
-        "acks').innerHTML='<div class=\"empty\">Đang tải…</div>';fetch('/api/playlist?id='+encodeURIComponent(id)).then(function(r){return" +
+        "acks').innerHTML='<div class=\"loadrow\"><span class=\"spin sm\"></span>Đang tải…</div>';fetch('/api/playlist?id='+encodeURIComponent(id)).then(function(r){return" +
         " r.json()}).then(function(s){if(!s.ok){$('plTracks').innerHTML='<div class=\"empty\">Không mở được playlist này.</div>';return}plOpenName=s.name;$('plName').textContent=s.name;var" +
         " box=$('plTracks');box.innerHTML='';if(!s.items||!s.items.length)box.innerHTML='<div class=\"empty\">Playlist đang" +
         " trống.</div>';(s.items||[]).forEach(function(it){box.appendChild(itemRow(it,[{icon:IC_PLAY,label:'Phát',cls:'go',fn:function(){post('/api/playnow',it).then(refresh)}},{icon:IC_TRA" +
