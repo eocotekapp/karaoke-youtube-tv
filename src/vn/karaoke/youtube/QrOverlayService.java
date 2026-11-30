@@ -69,20 +69,134 @@ import android.widget.LinearLayout;
  * long-press hides it until the next Pinggy URL change. On/off toggle in prefs
  * ("karaoke_overlay" / "overlay_enabled", also via /api/overlay).
  * QR is drawn by the hand-rolled QrMatrix encoder — no QR library bundled.
+ *
+ * v1.0.62 (user, 2026-11-30): position, size and white-border padding
+ * are now user settings in the panel Settings tab (endpoint
+ * /api/qrsettings), stored in the same "karaoke_overlay" prefs:
+ *   - "qr_pos": "tl" | "tr" | "bl" | "br" (default "tr" = top-right,
+ *     the v1.0.33 anchor — the default look is unchanged).
+ *   - "qr_size": QR edge in dp, 32..128 (default 64 — the v1.0.26
+ *     size). While playing it shrinks to 3/4 of the chosen size
+ *     (64 -> 48, exactly the old playing size).
+ *   - "qr_pad": white-border padding in dp, 0..16 (default 4 — the
+ *     old side padding; the bottom padding stays 1dp less, so the
+ *     default card is pixel-identical to before).
+ * The service re-reads the prefs on every 1.5 s tick and applies a
+ * change at once (a position change re-anchors to the chosen corner;
+ * a drag still wins until the next settings change). The endpoint
+ * also calls applySettingsNow() so the change lands immediately
+ * instead of waiting for the next tick.
  */
 public class QrOverlayService extends Service {
     public static final String PREFS = "karaoke_overlay";
 
-    // --- Gathin original, MesuHome.build() (see class doc) ---
-    // v1.0.20: base QR is 96dp (was the Gathin 132dp), top-left anchor.
-    // v1.0.26: base QR is 64dp, playing 48dp (user: "Cai tv t co 300dp thoi").
-    private static final int GATHIN_QR_DP = 64;
-    // v1.0.22: while a video is playing the floating QR shrinks to 48dp
-    // so it covers less of the video. Anywhere else it is the
-    // 64dp base. The home-screen 3x rule is GONE (v1.0.26).
-    private static final int PLAYING_QR_DP = 48;
-    private static final int CARD_PAD_SIDE_DP = 4; // v1.0.17: was 9 — white bg too wide
-    private static final int CARD_PAD_BOTTOM_DP = 3; // v1.0.17: was 6
+    // --- v1.0.62: QR settings (panel Settings tab, /api/qrsettings) ---
+    public static final String KEY_POS = "qr_pos";
+    public static final String KEY_SIZE = "qr_size";
+    public static final String KEY_PAD = "qr_pad";
+    public static final String POS_TL = "tl";
+    public static final String POS_TR = "tr";
+    public static final String POS_BL = "bl";
+    public static final String POS_BR = "br";
+    public static final String DEF_POS = POS_TR; // v1.0.33 anchor, unchanged
+    public static final int DEF_SIZE_DP = 64; // v1.0.26 base size, unchanged
+    public static final int DEF_PAD_DP = 4; // old side padding, unchanged
+    public static final int MIN_SIZE_DP = 32;
+    public static final int MAX_SIZE_DP = 128;
+    public static final int MAX_PAD_DP = 16;
+    /** Playing size = 3/4 of the chosen size (64 -> 48, the old value). */
+    private static final int PLAYING_NUM = 3;
+    private static final int PLAYING_DEN = 4;
+
+    /** QR position ("tl"/"tr"/"bl"/"br"), default top-right. */
+    public static String getPos(Context ctx) {
+        try {
+            String p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_POS, DEF_POS);
+            if (POS_TL.equals(p) || POS_TR.equals(p) || POS_BL.equals(p) || POS_BR.equals(p)) return p;
+        } catch (Exception ignored) { }
+        return DEF_POS;
+    }
+    /** QR edge in dp, 32..128, default 64. */
+    public static int getSizeDp(Context ctx) {
+        try {
+            int s = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getInt(KEY_SIZE, DEF_SIZE_DP);
+            if (s < MIN_SIZE_DP) return MIN_SIZE_DP;
+            if (s > MAX_SIZE_DP) return MAX_SIZE_DP;
+            return s;
+        } catch (Exception ignored) { }
+        return DEF_SIZE_DP;
+    }
+    /** White-border padding in dp, 0..16, default 4. */
+    public static int getPadDp(Context ctx) {
+        try {
+            int p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getInt(KEY_PAD, DEF_PAD_DP);
+            if (p < 0) return 0;
+            if (p > MAX_PAD_DP) return MAX_PAD_DP;
+            return p;
+        } catch (Exception ignored) { }
+        return DEF_PAD_DP;
+    }
+    /** Persist QR settings. Null pos / negative size / negative pad
+     * mean "keep the current value"; a PROVIDED value outside its
+     * range is rejected and nothing is persisted. Returns false on
+     * a rejected value. Applies immediately via applySettingsNow(). */
+    public static boolean set(Context ctx, String pos, int size, int pad) {
+        String oldPos = getPos(ctx);
+        int oldSize = getSizeDp(ctx);
+        int oldPad = getPadDp(ctx);
+        String newPos = oldPos;
+        int newSize = oldSize;
+        int newPad = oldPad;
+        if (pos != null) {
+            if (!POS_TL.equals(pos) && !POS_TR.equals(pos)
+                    && !POS_BL.equals(pos) && !POS_BR.equals(pos)) return false;
+            newPos = pos;
+        }
+        if (size >= 0) {
+            if (size < MIN_SIZE_DP || size > MAX_SIZE_DP) return false;
+            newSize = size;
+        }
+        if (pad >= 0) {
+            if (pad > MAX_PAD_DP) return false;
+            newPad = pad;
+        }
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_POS, newPos)
+                    .putInt(KEY_SIZE, newSize)
+                    .putInt(KEY_PAD, newPad)
+                    .apply();
+        } catch (Exception ignored) { }
+        applySettingsNow();
+        return true;
+    }
+    /** Re-anchor + resize at once (called by set() and by the tick
+     * when the prefs changed under the service). No-op before the
+     * service exists. */
+    public static void applySettingsNow() {
+        QrOverlayService s = instance;
+        if (s == null || s.handler == null) return;
+        s.handler.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (instance == null) return;
+                    instance.anchored = true;
+                    instance.applyPosition();
+                    instance.applySize();
+                } catch (Throwable ignored) { }
+            }
+        });
+    }
+
+    // v1.0.20: base QR was 96dp (Gathin 132dp), top-left anchor.
+    // v1.0.26: base QR 64dp, playing 48dp (user: "Cai tv t co 300dp thoi").
+    // v1.0.62: both are now user settings (qr_size / playing = 3/4 of
+    // it); the defaults below are the old values, so nothing changes
+    // until the user touches the Settings tab. The old side/bottom
+    // padding (4dp/3dp) lives on in padSideDp()/padBottomDp().
     private static final int CARD_RADIUS_DP = 12;
     private static final int MARGIN_DP = 16;
 
@@ -96,9 +210,14 @@ public class QrOverlayService extends Service {
     private String currentUrl = "";
     private boolean userHidden = false;
     private boolean added = false;
-    private boolean anchored = true; // top-left until the user drags
-    private boolean manualSmall = false; // v1.0.26: tap toggles 64dp <-> 48dp
-    private boolean playingShrunk = false; // v1.0.22: QR at 48dp while playing
+    private boolean anchored = true; // chosen corner until the user drags
+    private boolean manualSmall = false; // v1.0.26: tap toggles base <-> playing size
+    private boolean playingShrunk = false; // v1.0.22: QR shrunk while playing
+    // v1.0.62: last settings applied (tick re-reads prefs; a change
+    // re-anchors/resizes at once — see refreshQr()).
+    private String lastAppliedPos = null;
+    private int lastAppliedSize = -1;
+    private int lastAppliedPad = -1;
     private int screenW, screenH;
 
     // v1.0.24: static instance so PlayerService can bring the QR back on
@@ -158,13 +277,14 @@ public class QrOverlayService extends Service {
         bg.setColor(0xFFFFFFFF);
         bg.setCornerRadius(dp(CARD_RADIUS_DP));
         card.setBackground(bg);
-        card.setPadding(dp(CARD_PAD_SIDE_DP), dp(CARD_PAD_SIDE_DP),
-                dp(CARD_PAD_SIDE_DP), dp(CARD_PAD_BOTTOM_DP));
+        // v1.0.62: padding from settings (default 4/3 = the old card).
+        card.setPadding(dp(padSideDp()), dp(padSideDp()),
+                dp(padSideDp()), dp(padBottomDp()));
 
         qrView = new ImageView(this);
         qrView.setScaleType(ImageView.ScaleType.FIT_XY);
         qrView.setLayoutParams(new LinearLayout.LayoutParams(
-                dp(GATHIN_QR_DP), dp(GATHIN_QR_DP)));
+                dp(getSizeDp(this)), dp(getSizeDp(this))));
         card.addView(qrView);
 
 
@@ -172,16 +292,17 @@ public class QrOverlayService extends Service {
         int type = Build.VERSION.SDK_INT >= 26
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
+        int baseQr = getSizeDp(this);
         params = new WindowManager.LayoutParams(
-                dp(GATHIN_QR_DP + 2 * CARD_PAD_SIDE_DP),
-                dp(GATHIN_QR_DP + CARD_PAD_SIDE_DP + CARD_PAD_BOTTOM_DP),
+                dp(baseQr + 2 * padSideDp()),
+                dp(baseQr + padSideDp() + padBottomDp()),
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.TOP | Gravity.END;
+        params.gravity = gravityFor(getPos(this));
         params.x = dp(MARGIN_DP);
-        params.y = dp(MARGIN_DP); // top-right, 16dp margins (v1.0.33)
+        params.y = dp(MARGIN_DP); // chosen corner, 16dp margins (v1.0.33)
         card.setOnTouchListener(new View.OnTouchListener() {
             private float downRawX, downRawY;
             private int downX, downY;
@@ -201,8 +322,14 @@ public class QrOverlayService extends Service {
                         if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true;
                         if (moved) {
                             anchored = false;
-                            params.x = downX - dx; // END gravity: x is the offset from the RIGHT edge, so dragging right (dx>0) must decrease x
-                            params.y = downY + dy;
+                            // v1.0.62: x/y are offsets from the gravity
+                            // edge — END gravity counts from the RIGHT,
+                            // BOTTOM gravity from the BOTTOM, so the
+                            // sign flips with the corner.
+                            boolean end = (params.gravity & Gravity.END) == Gravity.END;
+                            boolean bottom = (params.gravity & Gravity.BOTTOM) == Gravity.BOTTOM;
+                            params.x = end ? downX - dx : downX + dx;
+                            params.y = bottom ? downY - dy : downY + dy;
                             clampPosition();
                             try { wm.updateViewLayout(card, params); } catch (Exception ignored) { }
                         }
@@ -215,10 +342,10 @@ public class QrOverlayService extends Service {
                             userHidden = true;
                             card.setVisibility(View.GONE);
                         } else if (!moved) {
-                            // v1.0.26: tap toggles small (64dp <-> 48dp).
+                            // v1.0.26: tap toggles small (base <-> 3/4).
                             // The old manual 3x enlarge is gone with the
                             // home-screen 3x rule — the QR never exceeds
-                            // 64dp anymore.
+                            // the chosen size anymore.
                             manualSmall = !manualSmall;
                             refreshQr();
                         }
@@ -235,7 +362,10 @@ public class QrOverlayService extends Service {
             stopSelf();
             return;
         }
-        applySize(); // base 64dp (v1.0.26)
+        applySize(); // chosen size from settings (default 64dp)
+        lastAppliedPos = getPos(this);
+        lastAppliedSize = getSizeDp(this);
+        lastAppliedPad = getPadDp(this);
         handler = new Handler(Looper.getMainLooper());
         handler.post(tick);
     }
@@ -300,6 +430,23 @@ public class QrOverlayService extends Service {
      * page on a phone browser. */
     private void refreshQr() {
         if (card == null) return;
+        // v1.0.62: a settings change (panel Settings tab) applies at
+        // once — a position change re-anchors to the chosen corner,
+        // size/pad changes just resize. The tick runs every 1.5 s,
+        // so this also covers changes made while the service was
+        // restarting; applySettingsNow() makes it immediate.
+        String p = getPos(this);
+        int s = getSizeDp(this);
+        int pd = getPadDp(this);
+        if (!p.equals(lastAppliedPos) || s != lastAppliedSize || pd != lastAppliedPad) {
+            boolean posChanged = !p.equals(lastAppliedPos);
+            lastAppliedPos = p;
+            lastAppliedSize = s;
+            lastAppliedPad = pd;
+            if (posChanged) anchored = true;
+            applyPosition();
+            applySize();
+        }
         String url = "";
         PlayerService svc = PlayerService.getInstance();
         if (svc != null && svc.getTunnel() != null) url = svc.getTunnel().getPublicUrl();
@@ -324,7 +471,8 @@ public class QrOverlayService extends Service {
         if (userHidden) { card.setVisibility(View.GONE); return; }
         card.setVisibility(View.VISIBLE);
         // v1.0.26: shrink while playing, or tap-toggled small. No scale
-        // anymore — the QR is 64dp normally, 48dp while shrunk.
+        // anymore — the QR is the chosen size normally, 3/4 of it
+        // while shrunk.
         boolean shrink = isPlayingInForeground() || manualSmall;
         if (shrink != playingShrunk) {
             playingShrunk = shrink;
@@ -332,9 +480,35 @@ public class QrOverlayService extends Service {
         }
     }
 
-    /** Current QR size in dp: 48 while shrunk, 64 otherwise. */
+    /** Current QR size in dp: 3/4 of the chosen size while shrunk,
+     * the chosen size otherwise (defaults 48 / 64). */
     private int currentQrDp() {
-        return playingShrunk ? PLAYING_QR_DP : GATHIN_QR_DP;
+        return playingShrunk ? playingQrDp() : getSizeDp(this);
+    }
+    /** Playing size: 3/4 of the chosen size (64 -> 48). */
+    private int playingQrDp() {
+        return Math.max(16, Math.round(getSizeDp(this) * 3f / 4f));
+    }
+    /** Window gravity for a corner setting ("tl"/"tr"/"bl"/"br"). */
+    private static int gravityFor(String pos) {
+        if (POS_TL.equals(pos)) return Gravity.TOP | Gravity.START;
+        if (POS_BL.equals(pos)) return Gravity.BOTTOM | Gravity.START;
+        if (POS_BR.equals(pos)) return Gravity.BOTTOM | Gravity.END;
+        return Gravity.TOP | Gravity.END; // "tr" + anything unknown
+    }
+    /** White-border side padding (dp) from settings. */
+    private int padSideDp() { return getPadDp(this); }
+    /** White-border bottom padding (dp): 1dp less than the sides,
+     * so the default (4) is the old 3dp bottom — the default card
+     * is pixel-identical to before. */
+    private int padBottomDp() { return Math.max(0, getPadDp(this) - 1); }
+    /** Put the card on the chosen corner (16dp margins). Only
+     * meaningful while anchored (no drag yet). */
+    private void applyPosition() {
+        if (card == null) return;
+        params.gravity = gravityFor(getPos(this));
+        params.x = dp(MARGIN_DP);
+        params.y = dp(MARGIN_DP);
     }
 
     /** v1.0.22: shrink only when the video is actually visible — the
@@ -357,14 +531,17 @@ public class QrOverlayService extends Service {
     }
 
     /** Resize the whole card (QR + padding together, Gathin ratio).
-     * v1.0.26: no scale anymore — the QR is 64dp normally, 48dp while
-     * shrunk (playing, or tap-toggled small); padding/radius are the base
-     * values either way. v1.0.33: no label anymore. */
+     * v1.0.26: no scale anymore — the QR is the chosen size normally,
+     * 3/4 of it while shrunk (playing, or tap-toggled small);
+     * padding/radius are the settings values either way. v1.0.33:
+     * no label anymore. v1.0.62: size/padding/corner all come from
+     * the panel settings; the defaults keep the old card. */
     private void applySize() {
         if (card == null) return;
         int qr = currentQrDp();
-        card.setPadding(dp(CARD_PAD_SIDE_DP), dp(CARD_PAD_SIDE_DP),
-                dp(CARD_PAD_SIDE_DP), dp(CARD_PAD_BOTTOM_DP));
+        int pad = padSideDp();
+        card.setPadding(dp(pad), dp(pad),
+                dp(pad), dp(padBottomDp()));
         GradientDrawable bg = (GradientDrawable) card.getBackground();
         if (bg != null) bg.setCornerRadius(dp(CARD_RADIUS_DP));
         LinearLayout.LayoutParams lp =
@@ -372,16 +549,15 @@ public class QrOverlayService extends Service {
         lp.width = dp(qr);
         lp.height = dp(qr);
         qrView.setLayoutParams(lp);
-        int w = dp(qr + 2 * CARD_PAD_SIDE_DP);
+        int w = dp(qr + 2 * pad);
         params.width = w;
         // Measure the real card height (QR + padding) before placing it.
         card.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         int h = Math.max(card.getMeasuredHeight(), dp(qr));
         params.height = h;
-        if (anchored) { // top-right anchor, 16dp margins (v1.0.33)
-            params.x = dp(MARGIN_DP);
-            params.y = dp(MARGIN_DP);
+        if (anchored) { // chosen corner, 16dp margins (v1.0.33)
+            applyPosition();
         } else {
             clampPosition();
         }

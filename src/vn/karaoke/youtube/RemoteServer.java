@@ -577,6 +577,10 @@ public class RemoteServer {
         try { o.put("videoHeight", player.getVideoHeight()); } catch (Exception e) { safePut(o, "videoHeight", 0); }
         try { o.put("videoFps", player.getVideoFps()); } catch (Exception e) { safePut(o, "videoFps", 0); }
         try { o.put("videoQualityPref", VideoQuality.get(ctx)); } catch (Exception e) { safePut(o, "videoQualityPref", VideoQuality.DEFAULT); }
+        // v1.0.62: floating-QR settings (panel Settings tab init).
+        try { o.put("qrPos", QrOverlayService.getPos(ctx)); } catch (Exception e) { safePut(o, "qrPos", "tr"); }
+        try { o.put("qrSize", QrOverlayService.getSizeDp(ctx)); } catch (Exception e) { safePut(o, "qrSize", 64); }
+        try { o.put("qrPad", QrOverlayService.getPadDp(ctx)); } catch (Exception e) { safePut(o, "qrPad", 4); }
         return o;
     }
 
@@ -912,7 +916,8 @@ public class RemoteServer {
                 // (track selector — HLS ABR re-selects without a
                 // re-resolve); POST is a settings mutation, so it
                 // needs the admin token. Values: auto, 144p, 240p,
-                // 360p, 480p, 720p, 1080p, 1080p60 (default 1080p60).
+                // 360p, 480p, 720p, 1080p, 1080p60 (default 1080p60),
+                // 1440p, 1440p60 (v1.0.62: 2K, HLS adaptive only).
                 if ("GET".equalsIgnoreCase(method)) {
                     sendJson(out, new JSONObject().put("quality", VideoQuality.get(ctx)));
                     return;
@@ -927,6 +932,42 @@ public class RemoteServer {
                     else player.applyQuality(qv);
                     o.put("ok", true).put("quality", qv);
                     StartupLog.log(ctx, "Chat luong video: " + qv);
+                }
+                sendJson(out, o);
+                return;
+            }
+            case "/api/qrsettings": {
+                // v1.0.62: floating-QR settings (panel Settings tab).
+                // GET returns {pos,size,pad} (read-only, open). POST
+                // {pos,size,pad} validates, persists and applies it
+                // live (QrOverlayService re-anchors/resizes at once);
+                // POST is a settings mutation, so it needs the admin
+                // token. Defaults: pos "tr" (top-right, as before),
+                // size 64dp, pad 4dp. Missing fields keep their
+                // current value; an out-of-range value rejects the
+                // whole POST and nothing is persisted.
+                if ("GET".equalsIgnoreCase(method)) {
+                    sendJson(out, new JSONObject()
+                            .put("pos", QrOverlayService.getPos(ctx))
+                            .put("size", QrOverlayService.getSizeDp(ctx))
+                            .put("pad", QrOverlayService.getPadDp(ctx)));
+                    return;
+                }
+                if (!requireAdmin(headers, out)) return;
+                String pos = q.get("pos");
+                int size = -1, pad = -1;
+                try { size = Integer.parseInt(q.get("size")); } catch (Exception ignored) { }
+                try { pad = Integer.parseInt(q.get("pad")); } catch (Exception ignored) { }
+                JSONObject o = new JSONObject();
+                if (!QrOverlayService.set(ctx, pos, size, pad)) {
+                    o.put("ok", false).put("message", "Cài đặt QR không hợp lệ");
+                } else {
+                    o.put("ok", true).put("pos", QrOverlayService.getPos(ctx))
+                            .put("size", QrOverlayService.getSizeDp(ctx))
+                            .put("pad", QrOverlayService.getPadDp(ctx));
+                    StartupLog.log(ctx, "QR noi: vi tri " + QrOverlayService.getPos(ctx)
+                            + " size " + QrOverlayService.getSizeDp(ctx)
+                            + "dp vien " + QrOverlayService.getPadDp(ctx) + "dp");
                 }
                 sendJson(out, o);
                 return;
@@ -1801,7 +1842,7 @@ private static final String PAGE =
         " class=\"sysrow\"><span class=\"lbl\">Cập nhật <span id=\"upd\"></span></span><button id=\"updTgl\">Bật/Tắt tự cập nhật</button><button id=\"updCheck\">Kiểm tra" +
         " ngay</button><button id=\"updAcc\">Bật tự cài đặt</button></div><h2>Chất lượng video</h2><div class=\"sysrow\"><span class=\"lbl\">Chất lượng</span><select" +
         " id=\"qualitySel\"><option value=\"auto\">Tự động</option><option value=\"144p\">144p</option><option value=\"240p\">240p</option><option value=\"360p\">360p</option><option" +
-        " value=\"480p\">480p</option><option value=\"720p\">720p</option><option value=\"1080p\">1080p</option><option value=\"1080p60\">1080p60</option></select></div><h2>Cập nhật bằng" +
+        " value=\"480p\">480p</option><option value=\"720p\">720p</option><option value=\"1080p\">1080p</option><option value=\"1080p60\">1080p60</option><option value=\"1440p\">1440p (2K)</option><option value=\"1440p60\">1440p60 (2K)</option></select></div><h2>Mã QR nổi</h2><div class=\"sysrow\"><span class=\"lbl\">Vị trí QR</span><select id=\"qrPosSel\"><option value=\"tl\">Trên-trái</option><option value=\"tr\" selected>Trên-phải</option><option value=\"bl\">Dưới-trái</option><option value=\"br\">Dưới-phải</option></select></div><div class=\"sysrow\"><span class=\"lbl\">Cỡ QR</span><input type=\"range\" id=\"qrSizeRange\" min=\"32\" max=\"128\" step=\"4\" value=\"64\"><span class=\"url\" id=\"qrSizeVal\">64dp</span></div><div class=\"sysrow\"><span class=\"lbl\">Viền trắng QR</span><input type=\"range\" id=\"qrPadRange\" min=\"0\" max=\"16\" step=\"1\" value=\"4\"><span class=\"url\" id=\"qrPadVal\">4dp</span></div><h2>Cập nhật bằng" +
         " file APK</h2><div class=\"sysrow\"><span class=\"lbl\">File APK</span><input type=\"file\" id=\"updFile\" accept=\".apk,application/vnd.android.package-archive\"><button" +
         " id=\"updUpload\">Tải lên</button></div><div class=\"sysrow\"><span class=\"lbl\"></span><span class=\"url\" id=\"updUploadStatus\"></span></div><div class=\"sysrow\"><span" +
         " class=\"lbl\">QR nổi · Pinggy</span><button id=\"ovOn\">Hiện QR</button><button id=\"ovOff\">Ẩn QR</button><button id=\"pgRe\">Đổi link</button></div><div class=\"sysrow\"><span" +
@@ -1994,7 +2035,7 @@ private static final String PAGE =
         " r.json()}).then(function(s){var us=s.updateState||'none';var ut=us==='downloading'?'đang tải':us==='ready'?'đã tải xong — đang tự cài đặt':us==='checking'?'đang kiểm" +
         " tra':us==='error'?'lỗi, sẽ thử lại sau':us==='grant'?'cần cấp quyền cài đặt trong Cài đặt':'';$('upd').textContent=(s.autoUpdate?'Bật':'Tắt')+(s.updateAvailable?' • có bản" +
         " '+s.updateVersion+(ut?' — '+ut:''):ut?' •" +
-        " '+ut:'');if(s.videoQualityPref&&$('qualitySel')&&document.activeElement!==$('qualitySel'))$('qualitySel').value=s.videoQualityPref;if(s.warpState!==undefined){$('warpStatus').text" +
+        " '+ut:'');if(s.videoQualityPref&&$('qualitySel')&&document.activeElement!==$('qualitySel'))$('qualitySel').value=s.videoQualityPref;if(s.qrPos&&$('qrPosSel')&&document.activeElement!==$('qrPosSel'))$('qrPosSel').value=s.qrPos;if(s.qrSize!==undefined&&$('qrSizeRange')&&document.activeElement!==$('qrSizeRange')){$('qrSizeRange').value=s.qrSize;$('qrSizeVal').textContent=s.qrSize+'dp'}if(s.qrPad!==undefined&&$('qrPadRange')&&document.activeElement!==$('qrPadRange')){$('qrPadRange').value=s.qrPad;$('qrPadVal').textContent=s.qrPad+'dp'}if(s.warpState!==undefined){$('warpStatus').text" +
         "Content=(s.warpEnabled?'Bật':'Tắt')+' · '+(s.warpState||'off')+(s.warpIp?' · IP '+s.warpIp:'')+(s.warpError?' ·" +
         " '+s.warpError:'');warpOn=!!s.warpEnabled;$('warpToggle').textContent=warpOn?'Tắt WARP':'Bật WARP';}}).catch(function(){})}/* v1.0.48: Settings password gate — the Settings tab" +
         " stays locked until the admin password is entered once per browser tab (sessionStorage). postAdmin() sends X-Admin-Token on settings mutations; a 401 re-locks the tab. */ function" +
@@ -2028,7 +2069,7 @@ private static final String PAGE =
         " khẩu');return}post('/api/admin/login',{password:p}).then(function(s){if(s&&s.ok&&s.token){try{sessionStorage.setItem('adminToken',s.token)}catch(e){}$('adminPass').value='';unlock" +
         "Settings()}else toast('Sai mật khẩu')}).catch(function(){toast('Mất kết nối tới thiết bị.')})};$('qualitySel').onchange=function(){var" +
         " q=$('qualitySel').value;postAdmin('/api/quality',{quality:q}).then(function(s){toast(s&&s.ok?('Đã lưu chất lượng: '+(s.quality||q)):(s&&s.message?s.message:'Không lưu" +
-        " được'))})};$('updTgl').onclick=function(){postAdmin('/api/update',{action:'toggle'}).then(updFoot)};/* v1.0.40: kiem tra cap nhat ngay + mo man hinh Tro nang tren TV de bat" +
+        " được'))})};/* v1.0.62: QR noi — vi tri (4 goc), co (32-128dp), vien trang (0-16dp). Gui ca 3 gia tri moi lan; server giu lai gia tri cu neu thieu. */function qrSave(){var p=$('qrPosSel').value,sz=parseInt($('qrSizeRange').value,10),pd=parseInt($('qrPadRange').value,10);if(isNaN(sz))sz=64;if(isNaN(pd))pd=4;postAdmin('/api/qrsettings',{pos:p,size:sz,pad:pd}).then(function(s){toast(s&&s.ok?'Đã lưu mã QR':(s&&s.message?s.message:'Không lưu được'))})}$('qrPosSel').onchange=function(){qrSave()};$('qrSizeRange').oninput=function(){$('qrSizeVal').textContent=$('qrSizeRange').value+'dp'};$('qrSizeRange').onchange=function(){qrSave()};$('qrPadRange').oninput=function(){$('qrPadVal').textContent=$('qrPadRange').value+'dp'};$('qrPadRange').onchange=function(){qrSave()};$('updTgl').onclick=function(){postAdmin('/api/update',{action:'toggle'}).then(updFoot)};/* v1.0.40: kiem tra cap nhat ngay + mo man hinh Tro nang tren TV de bat" +
         " AutoInstall (chi bat mot lan). */$('updCheck').onclick=function(){toast('Đang kiểm tra bản" +
         " mới…');postAdmin('/api/update/check',{}).then(function(s){toast(s&&s.message?s.message:(s&&s.ok?'Đang kiểm tra':'Không kiểm tra" +
         " được'));updFoot()})};$('updAcc').onclick=function(){postAdmin('/api/update',{action:'accessibility'}).then(function(s){toast('Đã mở Cài đặt → Trợ năng trên TV — bật “Karaoke" +
