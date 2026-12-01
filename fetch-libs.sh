@@ -71,6 +71,11 @@ dl "$MC/com/google/guava/guava/31.1-android/guava-31.1-android.jar" libs/guava-3
 dl "$MC/com/github/mwiede/jsch/0.2.9/jsch-0.2.9.jar" libs/jsch-0.2.9.jar
 # ZXing is only used by the JVM QR round-trip test, not by the APK build.
 dl "$MC/com/google/zxing/core/3.5.2/core-3.5.2.jar" libs/zxing-core-3.5.2.jar
+# --- three.js 0.160.0 UMD (v1.0.64 VFX panel) — ban cuoi cung con
+# build/three.min.js (deprecated tu r150, bo tu r161). Tai ve luc build,
+# tools/gen_threejs.py nhung vao panel; panel khong bao gio load CDN
+# luc chay (chay duoc ca khi chi co LAN). ---
+dl "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js" libs/three.min.js
 
 echo "=== done: libs/ ready, run ./build.sh ==="
 ls -la libs/ libs/extracted/ | head -40

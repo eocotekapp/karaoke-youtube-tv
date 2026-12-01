@@ -26,6 +26,11 @@ echo "=== 2. aapt2 link ==="
 "$BT/aapt2" link -o build/app-unsigned.apk -I "$AJAR" --auto-add-overlay \
     --manifest AndroidManifest.xml -R build/compiled.zip --java build/gen
 
+echo "=== 2b. sinh ThreeJsSrc.java (nhung three.min.js UMD vao panel) ==="
+[ -f libs/three.min.js ] || { echo "THIEU libs/three.min.js — chay ./fetch-libs.sh truoc"; exit 1; }
+mkdir -p build/gen/vn/karaoke/youtube
+python3 tools/gen_threejs.py libs/three.min.js build/gen/vn/karaoke/youtube/ThreeJsSrc.java
+
 echo "=== 3. javac (Java 8, android.jar) ==="
 "$JAVA_BIN/javac" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJAR" \
     -cp "$DEPS" -sourcepath build/gen -d build/classes \
